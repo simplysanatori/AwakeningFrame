@@ -17,7 +17,8 @@ Nothing owned by Nintendo may ever be committed or attached to an issue or pull 
 - no copies of the game in any form
 - no extracted game files (`extracted/`), no generated code (`generated/`), no fonts (`.bfttf` / Switch `.ttf`)
 - no game assets of any kind: textures, models, music, text, level files - also not "just one file for testing"
-- no randomizer seed folders (`rando/`) - they contain modified game files; share the **seed ID** instead
+- no randomizer seed folders (`rando/`) - they hold data built from the game's files (older ones: modified game
+  files); share the **seed ID** instead
 
 Pull requests that include Nintendo files can't be merged. Screenshots and short clips of the game in bug reports are fine.
 
@@ -59,8 +60,7 @@ if it has moved since you branched.
 See the README's "Building from source" for macOS, [docs/BUILD-windows.md](docs/BUILD-windows.md) for Windows,
 [docs/linux.md](docs/linux.md) for Linux and [docs/android.md](docs/android.md) for Android.
 In short: set up your own game files (v1.0.0, v1.0.1 or v1.1.0) on the start screen, `make gen` once to recompile the game code from
-them, then `make -j10`. The randomizer needs its Python environment in
-`third_party/LAS-Randomizer/venv`.
+them, then `make -j10`.
 
 ## More documentation
 
@@ -89,9 +89,9 @@ them, then `make -j10`. The randomizer needs its Python environment in
   - `nvn/` - the graphics layer: command recording (`cmdbuf.c`), Metal (`renderer.m`, `metal.m`) and Vulkan
     (`vulkan/`) backends, the shader translator (`maxwell/translate.c`)
   - `ui/` - the ImGui overlay menu and the start screen
-- `tools/rando/` - randomizer tooling around LAS-Randomizer: the headless driver (`las_headless.py`), dungeon room
-  shuffle (`dungeon_gen.py`, `room_logic.py`), entrances, pots / bushes / digs, shop, souls, pets.
-- `third_party/LAS-Randomizer` - the vendored randomizer (MIT, with local changes marked "LAS Recomp" in comments).
+- `runtime/rando/` - the randomizer: seed generation (`solve/`), the game files a seed changes (`apply/`), the file
+  formats (`fmt/`). See [docs/randomizer.md](docs/randomizer.md).
+- `third_party/LAS-Randomizer` - the licence of LAS-Randomizer (MIT), whose randomizer `runtime/rando/` is ported from.
 - `licenses/` - the license text of each third-party component the release packages carry, made by
   `tools/notices.py`, which also writes `THIRD-PARTY-NOTICES.txt` (shipped at the root of every package). When you add
   a bundled library or change a pinned version, update its entry in `tools/notices.py`, then run
@@ -107,7 +107,8 @@ them, then `make -j10`. The randomizer needs its Python environment in
   documented where they're defined - grep for `getenv("LARECOMP_`. Test runs use a scratch copy of the settings
   file; give them a scratch save folder too (`LARECOMP_SAVE_DIR`) so your own saves stay untouched.
 - Randomizer changes: generate several seeds with different settings and check they complete (every location
-  reachable). For dungeon room shuffle, `tools/doorjump_test.sh <seed>` walks every mismatched doorway.
+  reachable). For dungeon room shuffle, `tools/doorjump_test.sh <seed>` walks every mismatched doorway and
+  `tools/stairs_test.sh <seed>` every stairs and ladder.
 - State that belongs to a seed must be reset when the player switches seeds in place: use an `RT_ON_RESET` hook
   (see `runtime/hle.h`).
 - For an automated Vulkan validation run, set `LARECOMP_VK_VALIDATION_STOP=1`. This requires the Khronos validation
@@ -134,8 +135,12 @@ untranslated text shows in English.
 
 `python tools/test_powerup_music.py` checks power-up music toggles, guest-state preservation and reboot resets without game data.
 
-`third_party/LAS-Randomizer/venv/bin/python tools/test_keysanity_text.py [<romfs>]` checks that keysanity dungeon
-items picked up anywhere, floor key spots included, get a message naming their dungeon.
+The randomizer's native random numbers: `tools/test_pyrandom.cpp` (build line at its top) checks
+`runtime/rando/pyrandom.h` against values recorded from CPython's `random` (`tools/rando/pyrandom_golden.txt`), without
+game data. Seed IDs must keep giving the same seeds, so a mismatch is a bug in the C++ side.
+`tools/test_seed_record.c` (build line at its top) checks that seed records (`runtime/rando/seed.h`) answer every
+setting the runtime reads as the older `settings.json` readers did, without game data. How seeds are made and applied,
+`lasrando` and adding an option: [docs/randomizer.md](docs/randomizer.md).
 
 `python tools/test_text_speed.py` checks the Text speed hooks (Normal, Fast, Instant) without game data.
 

@@ -3,6 +3,6 @@ Microsoft Visual C++ runtime
   License:  Microsoft Visual C++ Redistributable license terms
   Source:   -
   Packages: Windows
-  Notes:    VCRUNTIME140.dll, VCRUNTIME140_1.dll, MSVCP140.dll, VCOMP140.DLL inside rando-gen/_internal and lasgen/_internal, redistributed as the Visual C++ Redistributable allows.
+  Notes:    VCRUNTIME140.dll, VCRUNTIME140_1.dll, MSVCP140.dll, VCOMP140.DLL inside lasgen/_internal, redistributed as the Visual C++ Redistributable allows.
 
 (No license text to include: see the notes above.)

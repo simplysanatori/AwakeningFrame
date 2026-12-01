@@ -3,7 +3,7 @@ CPython
   License:  Python Software Foundation License 2
   Source:   https://github.com/python/cpython, https://github.com/astral-sh/python-build-standalone
   Packages: Windows, macOS, Linux, Android, Steam Frame
-  Notes:    Runs the seed generator and the game code generator (rando-gen/_internal and lasgen/_internal; Android: libpython3.14.so and assets/gen.zip). The libraries built into it are listed under "Libraries inside CPython".
+  Notes:    Runs the game code generator (lasgen/_internal; Android: libpython3.14.so and assets/gen.zip). The libraries built into it are listed under "Libraries inside CPython".
 
 ----- LICENSE (v3.12.10) -----
 

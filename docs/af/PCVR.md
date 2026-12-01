@@ -124,7 +124,7 @@ From an MSYS2 UCRT64 shell set up as in docs/BUILD-windows.md:
 
     pcvr/fetch-openxr-windows.sh   # once: OpenXR headers and openxr_loader.dll into build/deps-win
     make -j B=build/pcvr DEPS="$PWD/build/deps-win" XR=1 PCVR=1 build/pcvr/lasrecomp.exe   # the app alone
-    make deps-windows && make rando-helper && make gen-helper && tools/fetch_zig.sh
+    make deps-windows && make gen-helper && tools/fetch_zig.sh
     make dist PCVR=1               # -> build/dist/LAS Recomp-<version>-windows-pcvr.zip
 
 To test without a headset, the mock runtime is Linux only for now (`tools/xrmock` uses Linux's dlopen and clocks); a

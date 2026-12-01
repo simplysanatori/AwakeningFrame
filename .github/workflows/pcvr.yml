@@ -69,7 +69,6 @@ jobs:
         if: ${{ inputs.windows_zip }}
         run: |
           make deps-windows
-          make rando-helper
           make gen-helper
           tools/fetch_zig.sh
           make dist PCVR=1

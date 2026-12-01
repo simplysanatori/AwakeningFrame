@@ -35,7 +35,7 @@ for c in "${DESK_PYTHON:-}" build/venv/bin/python tools/venv/bin/python python3;
 done
 FF=$(pkg-config --cflags --libs libavformat libavcodec libavutil libswscale 2>/dev/null)
 
-# Left out: tools/test_room_crossing.py (needs the game files, LARECOMP_ROMFS), test_astc.sh (clones astcenc), the Windows
+# Left out: test_astc.sh (clones astcenc), the Windows
 # and macOS tests, and `tools/menu_strings.py check` (a report, not a test).
 # translate_glsl links with --allow-multiple-definition: the reference translator's rename list in test_translate.sh
 # misses symbols added since (the link fails without it), which this test does not use in glsl mode.
@@ -62,8 +62,6 @@ t vulkan_overlay     ""        "$PY tools/test_vulkan_overlay.py"
 t vulkan_sync_errors ""        "$PY tools/test_vulkan_sync_errors.py"
 t vulkan_overlap     ""        "$PY tools/test_vulkan_overlap.py"
 t game_addresses     ""        "$PY tools/test_game_addresses.py"
-t field_regions      ""        "$PY tools/test_field_regions.py"
-t room_ledges        ""        "$PY tools/test_room_ledges.py"
 t cam_override       "clang"   "tools/test_cam_override.sh"
 t hz_filter          "clang"   "clang -std=gnu11 -O1 -Iruntime tools/test_hz_filter.c -o $OUT/hz_filter && $OUT/hz_filter"
 t translate_ops      "clang clang++" "tools/test_translate_ops.sh"
@@ -74,6 +72,8 @@ t movie_extractor    "clang"   "mkdir -p $OUT/movie && clang -std=gnu11 -O1 tool
 t condvar            "clang"   "clang -O2 -pthread tools/test_condvar.c -o $OUT/condvar && $OUT/condvar"
 t soft_tracking      "clang"   "clang -O2 -pthread tools/test_soft_tracking.c -o $OUT/soft_tracking && $OUT/soft_tracking"
 t led                "clang"   "clang -std=gnu11 -O1 tools/test_led.c -lm -o $OUT/led && $OUT/led"
+t pyrandom         "clang++" "clang++ -std=c++17 -O2 -Iruntime tools/test_pyrandom.cpp -o $OUT/pyrandom && $OUT/pyrandom"
+t seed_record      "clang"   "clang -std=gnu11 -O1 tools/test_seed_record.c runtime/rando/seed.c runtime/rando/json.c -o $OUT/seed_record && $OUT/seed_record"
 t update_tags        "clang++" "clang++ -std=c++17 -O1 tools/test_update_tags.cpp -o $OUT/update_tags && $OUT/update_tags"
 t rumble             "clang"   "clang -std=gnu11 -O2 $SDLC tools/test_rumble.c $SDLL -lm -o $OUT/rumble && $OUT/rumble"
 t active_pad         "clang"   "clang -std=gnu11 -O2 $SDLC tools/test_active_pad.c $SDLL -lm -o $OUT/active_pad && $OUT/active_pad"

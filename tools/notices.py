@@ -52,12 +52,6 @@ def cb(repo, ref, path):
 
 
 PYPI = 'https://files.pythonhosted.org/packages/'
-OEAD_SDIST = PYPI + 'e1/39/37fe44f34587c00419cfdb015b3c753c7bf82ff82437c973f9d0ac17f2ad/oead-1.3.0.tar.gz'
-QUICKTEX_SDIST = PYPI + '91/c5/0156ccfe21dcfcce37c3ecbac7bb96c1633c4e14b136c27540fd1c0c9981/quicktex-0.2.1.tar.gz'
-KEYSTONE_SDIST = PYPI + '0a/65/3a2e7e55cc1db188869bbbacee60036828330e0ce57fc5f05a3167ab4b4d/keystone-engine-0.9.2.tar.gz'
-EVFL_WHL = PYPI + 'b5/3c/49415ce6123f36ad2352610baf07170b695a599739da91cf13f3bf11d343/evfl-1.2.0-py3-none-any.whl'
-APPDIRS_WHL = PYPI + '3b/00/2344469e2084fb287c2e0b57b72910309874c3245463acd6cf5e3db69324/appdirs-1.4.4-py2.py3-none-any.whl'
-PYYAML_SDIST = PYPI + '05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz'
 PBS = 'astral-sh/python-build-standalone'
 SHADERC_DEPS = {  # (shaderc's DEPS file at each tag: the glslang / SPIRV-Tools / SPIRV-Headers built into it)
     '2026.3': ('168d452a4f460d24b588fed08477a81c44ee27a1', 'b707790a898e44038547df54580022fc1cf89c3d',
@@ -101,8 +95,8 @@ COMPONENTS = [
          notes='Ported code, built into the executable (third_party/ryujinx).',
          texts=[('LICENSE.txt', 'repo:third_party/ryujinx/LICENSE.txt')]),
     dict(id='las-randomizer', name='LAS-Randomizer', version='as in third_party/LAS-Randomizer', license='MIT',
-         source='https://github.com/Owen-Splat/LAS-Randomizer', packages=ALL,
-         notes='The seed generator (Windows, macOS, Linux: rando-gen/; Android: inside assets/gen.zip).',
+         source='https://github.com/Owen-Splat/LAS-Randomizer', packages=ALL_F,
+         notes='The randomizer, ported to C++ (runtime/rando/) and built into the executable.',
          texts=[('LICENSE.txt', 'repo:third_party/LAS-Randomizer/LICENSE.txt')]),
     dict(id='kenney', name='Kenney Input Prompts (D-pad art)', version='-', license='CC0 1.0',
          source='https://www.kenney.nl', packages=ALL_F, notes='Built into the executable (third_party/kenney).',
@@ -173,6 +167,13 @@ COMPONENTS = [
          version='22 (Zig 0.17.0); as built by the Android NDK, MSYS2 CLANGARM64 and Homebrew (libomp)',
          license='Apache 2.0 with LLVM Exceptions', source='https://github.com/llvm/llvm-project', packages=ALL_F,
          texts=[('LICENSE.TXT', gh('llvm/llvm-project', 'llvmorg-22.1.0', 'llvm/LICENSE.TXT'))]),
+    dict(id='yyjson', name='yyjson', version='0.13.0', license='MIT', source='https://github.com/ibireme/yyjson',
+         packages=ALL_F, notes='Reads and writes seed files; built into the executable (third_party/yyjson).',
+         texts=[('LICENSE', 'repo:third_party/yyjson/LICENSE')]),
+    dict(id='rgbcx', name='rgbcx', version='1.12', license='MIT or public domain',
+         source='https://github.com/richgel999/bc7enc', packages=ALL_F,
+         notes='Encodes the randomizer\'s textures; built into the executable (third_party/rgbcx).',
+         texts=[('LICENSE', 'repo:third_party/rgbcx/LICENSE')]),
     dict(id='capstone', name='Capstone', version='5.0.9',
          license='BSD 3-clause; the parts derived from LLVM: University of Illinois/NCSA',
          source='https://github.com/capstone-engine/capstone/releases/tag/5.0.9, https://pypi.org/project/capstone/5.0.9/',
@@ -198,73 +199,10 @@ COMPONENTS = [
          texts=[('python-lz4 LICENSE', gh('python-lz4/python-lz4', 'v4.4.5', 'LICENSE')),
                 ('lz4 lib/LICENSE (v1.9.4)', gh('lz4/lz4', 'v1.9.4', 'lib/LICENSE')),
                 ('lz4 lib/LICENSE (v1.10.0)', gh('lz4/lz4', 'v1.10.0', 'lib/LICENSE'))]),
-    dict(id='keystone', name='Keystone', version='0.9.2', license='GPL 2.0 (Python bindings: BSD 3-clause; the '
-                                                                     'parts derived from LLVM: University of '
-                                                                     'Illinois/NCSA)',
-         source='https://github.com/keystone-engine/keystone/releases/tag/0.9.2, '
-                'https://pypi.org/project/keystone-engine/0.9.2/',
-         packages=ALL,
-         notes='Used by the seed generator, a separate program the game runs (rando-gen/_internal/keystone; '
-               'Android: inside assets/gen.zip). Its complete source is at the links above.',
-         texts=[('LICENSE.TXT (Python bindings)', KEYSTONE_SDIST + '!keystone-engine-0.9.2/LICENSE.TXT'),
-                ('src/COPYING', KEYSTONE_SDIST + '!keystone-engine-0.9.2/src/COPYING'),
-                ('src/llvm/LICENSE.TXT', KEYSTONE_SDIST + '!keystone-engine-0.9.2/src/llvm/LICENSE.TXT'),
-                ('src/llvm/lib/Support/COPYRIGHT.regex',
-                 KEYSTONE_SDIST + '!keystone-engine-0.9.2/src/llvm/lib/Support/COPYRIGHT.regex'),
-                ('src/llvm/lib/Target/ARM/LICENSE.TXT',
-                 KEYSTONE_SDIST + '!keystone-engine-0.9.2/src/llvm/lib/Target/ARM/LICENSE.TXT')]),
-    dict(id='oead', name='oead (with abseil, libyaml, ordered-map, pybind11, rapidyaml, zlib-ng inside)',
-         version='1.3.0', license='GPL 2.0 or later; the libraries inside: see their texts',
-         source='https://github.com/zeldamods/oead/releases/tag/v1.3.0, https://pypi.org/project/oead/1.3.0/',
-         packages=ALL, notes='Used by the seed generator. Its complete source is at the links above.',
-         texts=[('LICENSE.md', OEAD_SDIST + '!oead-1.3.0/LICENSE.md'),
-                ('lib/abseil/LICENSE', OEAD_SDIST + '!oead-1.3.0/lib/abseil/LICENSE'),
-                ('lib/libyaml/License', OEAD_SDIST + '!oead-1.3.0/lib/libyaml/License'),
-                ('lib/ordered-map/LICENSE', OEAD_SDIST + '!oead-1.3.0/lib/ordered-map/LICENSE'),
-                ('lib/pybind11/LICENSE', OEAD_SDIST + '!oead-1.3.0/lib/pybind11/LICENSE'),
-                ('lib/rapidyaml/LICENSE.txt', OEAD_SDIST + '!oead-1.3.0/lib/rapidyaml/LICENSE.txt'),
-                ('lib/zlib-ng/LICENSE.md', OEAD_SDIST + '!oead-1.3.0/lib/zlib-ng/LICENSE.md')]),
-    dict(id='evfl', name='evfl', version='1.2.0', license='GPL 2.0 or later',
-         source='https://github.com/zeldamods/evfl/releases/tag/v1.2.0, https://pypi.org/project/evfl/1.2.0/',
-         packages=ALL, notes='Used by the seed generator. Its complete source is at the links above.',
-         texts=[('LICENSE', EVFL_WHL + '!evfl-1.2.0.dist-info/LICENSE')]),
-    dict(id='quicktex', name='quicktex', version='0.2.1', license='LGPL 3.0 (which adds to the GPL 3.0)',
-         source='https://github.com/drewcassidy/quicktex/releases/tag/v0.2.1, https://pypi.org/project/quicktex/0.2.1/',
-         packages=ALL,
-         notes='Used by the seed generator: a Python extension module (_quicktex) loaded at run time, which can be '
-               'replaced with your own build of it.',
-         texts=[('LICENSE.md', QUICKTEX_SDIST + '!quicktex-0.2.1/LICENSE.md'),
-                ('GNU General Public License 3.0', 'https://www.gnu.org/licenses/gpl-3.0.txt')]),
-    dict(id='pybind11', name='pybind11', version='3.1.0 (Android); as built into the oead and quicktex wheels',
-         license='BSD 3-clause', source='https://github.com/pybind/pybind11/releases/tag/v3.1.0', packages=ALL,
-         texts=[('LICENSE', gh('pybind/pybind11', 'v3.1.0', 'LICENSE'))]),
-    dict(id='pillow', name='Pillow (with the image libraries its wheels bundle)', version='10.4.0',
-         license='MIT-CMU (HPND); the bundled libraries: see the texts',
-         source='https://github.com/python-pillow/Pillow/releases/tag/10.4.0, https://pypi.org/project/pillow/10.4.0/',
-         packages=ALL,
-         notes='Used by the seed generator. Windows, macOS, Linux: the PyPI wheel (macOS and Linux: with its '
-               'libraries in PIL/.dylibs or pillow.libs); Android: only the _imaging module, built from the source '
-               'and using the system\'s zlib.',
-         texts=[('pillow-10.4.0.dist-info/LICENSE (macOS and Linux wheels)',
-                 PYPI + 'e7/cf/5c558a0f247e0bf9cec92bff9b46ae6474dd736f6d906315e60e4075f737/'
-                        'pillow-10.4.0-cp312-cp312-macosx_11_0_arm64.whl!pillow-10.4.0.dist-info/LICENSE'),
-                ('pillow-10.4.0.dist-info/LICENSE (Windows wheel)',
-                 PYPI + '74/0a/d4ce3c44bca8635bd29a2eab5aa181b654a734a29b263ca8efe013beea98/'
-                        'pillow-10.4.0-cp312-cp312-win_amd64.whl!pillow-10.4.0.dist-info/LICENSE')]),
-    dict(id='pyyaml', name='PyYAML (with LibYAML in the desktop wheels)',
-         version='6.0.2 (Windows, macOS, Linux; LibYAML 0.2.5), 6.0.3 (Android, pure Python)', license='MIT',
-         source='https://pypi.org/project/PyYAML/6.0.2/, https://pypi.org/project/PyYAML/6.0.3/, '
-                'https://github.com/yaml/libyaml/releases/tag/0.2.5',
-         packages=ALL,
-         texts=[('LICENSE (6.0.2)', gh('yaml/pyyaml', '6.0.2', 'LICENSE')),
-                ('LICENSE (6.0.3)', PYYAML_SDIST + '!pyyaml-6.0.3/LICENSE'),
-                ('LibYAML License (0.2.5)', gh('yaml/libyaml', '0.2.5', 'License'))]),
-    dict(id='appdirs', name='appdirs', version='1.4.4', license='MIT', source='https://pypi.org/project/appdirs/1.4.4/',
-         packages=ALL, texts=[('LICENSE.txt', APPDIRS_WHL + '!appdirs-1.4.4.dist-info/LICENSE.txt')]),
     dict(id='pyinstaller', name='PyInstaller (bootloader)', version='6.22.3',
          license='GPL 2.0 or later with the PyInstaller bootloader exception',
          source='https://github.com/pyinstaller/pyinstaller/releases/tag/v6.22.3', packages=DESKTOP + (F,),
-         notes='Packs the seed generator (rando-gen) and the game code generator (lasgen) as standalone programs.',
+         notes='Packs the game code generator (lasgen) as a standalone program.',
          texts=[('COPYING.txt', gh('pyinstaller/pyinstaller', 'v6.22.3', 'COPYING.txt'))]),
     dict(id='python', name='CPython',
          version='3.12.10 (Windows, python.org), 3.12.14 (macOS, python-build-standalone 20260924), '
@@ -273,7 +211,7 @@ COMPONENTS = [
          license='Python Software Foundation License 2', source='https://github.com/python/cpython, '
                                                              'https://github.com/astral-sh/python-build-standalone',
          packages=ALL_F,
-         notes='Runs the seed generator and the game code generator (rando-gen/_internal and lasgen/_internal; '
+         notes='Runs the game code generator (lasgen/_internal; '
                'Android: libpython3.14.so and assets/gen.zip). The libraries built into it are listed under '
                '"Libraries inside CPython".',
          texts=[(f'LICENSE (v{v})', gh('python/cpython', f'v{v}', 'LICENSE'))
@@ -322,7 +260,7 @@ COMPONENTS = [
     dict(id='msvc-runtime', name='Microsoft Visual C++ runtime', version='as shipped with the python.org CPython '
                                                                         'and the PyPI wheels',
          license='Microsoft Visual C++ Redistributable license terms', source='-', packages=(W,),
-         notes='VCRUNTIME140.dll, VCRUNTIME140_1.dll, MSVCP140.dll, VCOMP140.DLL inside rando-gen/_internal and '
+         notes='VCRUNTIME140.dll, VCRUNTIME140_1.dll, MSVCP140.dll, VCOMP140.DLL inside '
                'lasgen/_internal, redistributed as the Visual C++ Redistributable allows.', texts=[]),
     dict(id='openxr-loader', name='OpenXR loader (with jsoncpp inside)', version='1.1.63', license='Apache 2.0; '
          'jsoncpp: MIT (or public domain where that is recognised)',

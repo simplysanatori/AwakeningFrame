@@ -3,7 +3,7 @@ PyInstaller (bootloader)
   License:  GPL 2.0 or later with the PyInstaller bootloader exception
   Source:   https://github.com/pyinstaller/pyinstaller/releases/tag/v6.22.3
   Packages: Windows, macOS, Linux, Steam Frame
-  Notes:    Packs the seed generator (rando-gen) and the game code generator (lasgen) as standalone programs.
+  Notes:    Packs the game code generator (lasgen) as a standalone program.
 
 ----- COPYING.txt -----
 
