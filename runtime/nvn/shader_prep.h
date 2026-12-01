@@ -23,7 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { SR_FLIP_Y = 1, SR_DEPTH_MINUS_ONE = 2, SR_FLIP_X = 4, SR_MV = 8, SR_MVP = 16 };  // (MV: a multiview pass's pipeline, MVP: its multiview program)
+enum { SR_FLIP_Y = 1, SR_DEPTH_MINUS_ONE = 2, SR_FLIP_X = 4, SR_MV = 8, SR_MVP = 16, SR_DEPTH_CLAMP = 32 };  // (MV: a multiview pass's pipeline, MVP: its multiview program; DEPTH_CLAMP: a draw into the shadow map, upstream's 8 moved past the fork's multiview bits)
 
 typedef struct {
     char kind;               // 'G' graphics pipeline, 'C' compute program
