@@ -1377,7 +1377,11 @@ bool vk_frame_begin(const float clear[4]) {
 #endif
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
-    if (!w || !h) return false;  // minimised
+    // minimised: Windows still reports the restored size then while the surface has none, so the size alone missed it
+    // and every frame's acquire failed out of date, the swapchain was remade (recorder drained, vkDeviceWaitIdle) and
+    // "acquire failed" was logged (thousands of lines in Windows NVIDIA logs). Check from the Kirby port (MIT).
+    // (VR mode took its image above: a hidden or minimised window never stops the eyes' and the HUD's submits)
+    if (!w || !h || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return false;
     // The last present (the recorder's, record.c) must be done before the swapchain is used again - acquire and present
     // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain
     WAITING(rec_wait_presents(rec_presents_queued()));
@@ -1420,7 +1424,11 @@ bool vk_frame_begin(const float clear[4]) {
 #endif
         WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, asem, afence, &cur_frame.image));
     }
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+        static int nfail;  // (once per frame while it lasts: the first ones only)
+        if (nfail++ < 20) LOG("[vk] acquire failed: %d\n", r);
+        return false;
+    }
     if (by_fence) {
         WAITING_AT(1, vkWaitForFences(g_vk.dev, 1, &acquire_fence, VK_TRUE, UINT64_MAX));
         vkResetFences(g_vk.dev, 1, &acquire_fence);
