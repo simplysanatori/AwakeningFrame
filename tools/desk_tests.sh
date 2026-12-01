@@ -74,6 +74,7 @@ t soft_tracking      "clang"   "clang -O2 -pthread tools/test_soft_tracking.c -o
 t led                "clang"   "clang -std=gnu11 -O1 tools/test_led.c -lm -o $OUT/led && $OUT/led"
 t pyrandom         "clang++" "clang++ -std=c++17 -O2 -Iruntime tools/test_pyrandom.cpp -o $OUT/pyrandom && $OUT/pyrandom"
 t seed_record      "clang"   "clang -std=gnu11 -O1 tools/test_seed_record.c runtime/rando/seed.c runtime/rando/json.c -o $OUT/seed_record && $OUT/seed_record"
+t saves            "clang"   "make -s build/miniz/.fetched && clang -O1 -g -Iruntime -Ibuild/miniz $SDLC tools/test_saves.c runtime/saves.c runtime/zipfile.c build/miniz/miniz.c $SDLL -o $OUT/saves && $OUT/saves"
 t update_tags        "clang++" "clang++ -std=c++17 -O1 tools/test_update_tags.cpp -o $OUT/update_tags && $OUT/update_tags"
 t rumble             "clang"   "clang -std=gnu11 -O2 $SDLC tools/test_rumble.c $SDLL -lm -o $OUT/rumble && $OUT/rumble"
 t active_pad         "clang"   "clang -std=gnu11 -O2 $SDLC tools/test_active_pad.c $SDLL -lm -o $OUT/active_pad && $OUT/active_pad"

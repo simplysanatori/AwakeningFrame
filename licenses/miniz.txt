@@ -2,8 +2,8 @@ miniz
   Version:  3.0.2
   License:  MIT
   Source:   https://github.com/richgel999/miniz/releases/tag/3.0.2
-  Packages: Windows, macOS, Linux, Steam Frame
-  Notes:    Built into the executable: reads the iOS kit and writes the .ipa.
+  Packages: Windows, macOS, Linux, Android, Steam Frame
+  Notes:    Built into the executable: the saves files (Export / Import saves); on the desktop also reads the iOS kit and writes the .ipa (iOS: the kit's miniz-LICENSE.txt).
 
 ----- LICENSE -----
 
