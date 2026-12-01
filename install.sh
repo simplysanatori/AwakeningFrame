@@ -166,7 +166,7 @@ if [ -n "$UNPACKED" ]; then
   done
   # a source install's game code next to the program would be loaded first: the release's is in the data folder
   rm -f "$DEST/lasgame.so" "$DEST/lasgame.so.id"
-  cp "$FROM"/*-LICENSE.txt "$FROM/LICENSE" "$FROM/THIRD_PARTY_NOTICES.md" "$DEST/" 2> /dev/null || true
+  cp "$FROM"/*-LICENSE.txt "$FROM/LICENSE" "$FROM/THIRD_PARTY_NOTICES.md" "$FROM/THIRD-PARTY-NOTICES.txt" "$DEST/" 2> /dev/null || true
   cp "$FROM/install.sh" "$FROM/uninstall.sh" "$FROM/VERSION" "$DEST/"
 fi
 # The bundled fonts, next to the program (the game looks for them by name there; without DejaVuSans.ttf it stops with

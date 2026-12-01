@@ -96,6 +96,7 @@ cp third_party/fonts/BIZUDPGothic/OFL.txt "$S/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/LICENSE "$S/DejaVu-LICENSE.txt"
 cp docs/icon/icon_1024.png "$S/icon.png"
 cp install.sh uninstall.sh LICENSE THIRD_PARTY_NOTICES.md README.md AGENTS.md "$S/"
+cp THIRD-PARTY-NOTICES.txt "$S/"   # (every bundled component's license text: tools/notices.py, package "Steam Frame")
 mkdir -p "$S/docs"   # (what README.md links to)
 cp docs/USER_GUIDE.md docs/CHANGELOG.md docs/CONTROLS.md docs/TECHNICAL.md "$S/docs/"
 cp tools/vrtiming.py "$S/"
@@ -118,6 +119,8 @@ while IFS= read -r -d '' f; do
     esac
 done < <(find "$S" -mindepth 1 -print0)
 readelf -d "$S/hactool" | grep -E 'RPATH|RUNPATH' > /dev/null && bad "hactool has an rpath"
+python3 -I tools/notices.py check > /dev/null || bad "THIRD-PARTY-NOTICES.txt is out of date (tools/notices.py check)"
+python3 -I tools/notices.py package "$S" > /dev/null || bad "no THIRD-PARTY-NOTICES.txt at the archive's top, or not the repository's"
 readelf -d "$S/lasrecomp" | grep -F 'RUNPATH' | grep -qF '[$ORIGIN/lib]' || bad "lasrecomp's RUNPATH is not \$ORIGIN/lib"
 readelf -d "$S/lasrecomp" | grep "NEEDED" | grep "libSDL3" > /dev/null || bad "lasrecomp's library list was damaged"
 # nothing but glibc <= 2.39 and the libraries on steam-frame/tools/host-libs.allow (all of SteamOS Stable, Beta, Preview)

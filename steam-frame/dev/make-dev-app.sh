@@ -77,7 +77,7 @@ cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf third_party/fonts/BIZUDPGothic/B
 cp third_party/fonts/Baloo2/OFL.txt "$APP.new/Baloo2-OFL.txt"
 cp third_party/fonts/BIZUDPGothic/OFL.txt "$APP.new/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/LICENSE "$APP.new/DejaVu-LICENSE.txt"
-cp LICENSE THIRD_PARTY_NOTICES.md "$APP.new/"
+cp LICENSE THIRD_PARTY_NOTICES.md THIRD-PARTY-NOTICES.txt "$APP.new/"
 rmdir "$APP.new/steam-frame"
 echo "$STAMP" > "$APP.new/VERSION"
 echo "dev $COMMIT$DIRTY $(date -u +%Y-%m-%dT%H:%MZ)" > "$APP.new/.af-install"

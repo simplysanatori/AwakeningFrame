@@ -468,7 +468,7 @@ dist:
 	cp third_party/fonts/Baloo2/OFL.txt "$(DIST)/Baloo2-OFL.txt"
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
-	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
+	cp README.md LICENSE THIRD-PARTY-NOTICES.txt "$(DIST)/"  # (the bundled components' licence texts: tools/notices.py)
 	cp -R build/helper/rando-gen "$(DIST)/"
 	if [ "$(PCVR)" = 1 ]; then cp build/deps-win/bin/openxr_loader.dll "$(DIST)/" && \
 	    cp build/deps-win/share/openxr/LICENSE "$(DIST)/OpenXR-LICENSE.txt" && \

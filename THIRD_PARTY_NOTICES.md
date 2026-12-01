@@ -14,6 +14,14 @@ changes: see [LICENSE](LICENSE). Upstream's README, with its credits and its
 table of the components its own release builds bundle, is kept as
 [README.upstream.md](README.upstream.md).
 
+## Full license texts
+
+`THIRD-PARTY-NOTICES.txt` holds the version, license, source and full license
+text of every component the release packages carry (the Steam Frame archive,
+the PC VR AppImage and zip), and sits at the top of each package. It is made
+by `tools/notices.py` from `licenses/` (LAS Recomp's, with this fork's
+packages and components added); `python3 tools/notices.py check` checks it.
+
 ## Vendored in `third_party/`
 
 Each keeps its own license file in the repository.
