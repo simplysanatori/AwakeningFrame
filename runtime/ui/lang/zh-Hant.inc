@@ -2158,3 +2158,7 @@
 {"This seed picked your look. Commit to it!", "這個種子已經決定了你的外觀。就這樣吧！"},
 {"shared", "共用"},
 {"Marin is an item in the pool, and the desert is blocked without her.", "瑪林是道具池中的道具，沒有她就無法進入沙漠。"},
+{"HUD", "HUD"},
+{"Centered", "置中"},
+{"At edges", "畫面邊緣"},
+{"Where the hearts, items and rupees sit when the screen isn't 16:9.", "畫面不是16:9時，愛心、道具和盧比顯示的位置。"},

@@ -2158,3 +2158,7 @@
 {"This seed picked your look. Commit to it!", "Il tuo aspetto l'ha scelto questo seed. Tienitelo!"},
 {"shared", "condivisa"},
 {"Marin is an item in the pool, and the desert is blocked without her.", "Marin è un oggetto del pool, e senza di lei il deserto è bloccato."},
+{"HUD", "HUD"},
+{"Centered", "Al centro"},
+{"At edges", "Ai bordi"},
+{"Where the hearts, items and rupees sit when the screen isn't 16:9.", "Dove si trovano cuori, oggetti e rupie quando lo schermo non è 16:9."},

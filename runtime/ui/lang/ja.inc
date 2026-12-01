@@ -2158,3 +2158,7 @@
 {"This seed picked your look. Commit to it!", "見た目はこのシードが決めました。これで行きましょう！"},
 {"shared", "共有"},
 {"Marin is an item in the pool, and the desert is blocked without her.", "マリンがアイテムプールのアイテムになり、マリンがいないと砂漠に入れません。"},
+{"HUD", "HUD"},
+{"Centered", "中央"},
+{"At edges", "画面の端"},
+{"Where the hearts, items and rupees sit when the screen isn't 16:9.", "画面が16:9でないとき、ハートやアイテム、ルピーを表示する位置です。"},
