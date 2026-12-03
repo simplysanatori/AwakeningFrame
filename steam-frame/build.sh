@@ -158,6 +158,9 @@ if [ -f "$PAT" ]; then   # (the maintainer's personal values: name, e-mail, SSID
         grep -rlaiE -e "$p" "$SCAN" > /dev/null 2>&1 && bad "a personal pattern from $PAT matches (not shown)"
     done < "$PAT"
 fi
+# (the license texts name their authors with their addresses; notices.py package above proved the file is the
+# repository's own, made from licenses/)
+rm -f "$SCAN/THIRD-PARTY-NOTICES.txt"
 steam-frame/privacy-check.sh "$SCAN" > "$PKG/privacy-check.txt" 2>&1 || bad "privacy-check: $(tail -n 1 "$PKG/privacy-check.txt") ($PKG/privacy-check.txt)"
 EMAIL=$(git config user.email 2> /dev/null || true)
 [ -n "$EMAIL" ] && grep -rlaiF -e "$EMAIL" "$S" > /dev/null 2>&1 && bad "the git e-mail address is in the files"
