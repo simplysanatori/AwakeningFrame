@@ -523,6 +523,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
     // late for its flash, its in-between lit on the refresh after its own, would have that in-between again (prev; not
     // while the watchdog lights every refresh)
     bool lit = true, first = new_set;
+    atomic_store(&g_xr.ended_t, fs->predictedDisplayTime);
     static struct { uint64_t serial; int k; bool lit; } prev;
     if (bfi.on && fs->shouldRender && g_xr.shown_any) {
         const XrSet *s = &g_xr.shown;
@@ -760,13 +761,13 @@ static void *xr_thread(void *arg) {
                 LOG("[xr] display period blips ignored: %u (last %.2f ms)\n", hzf.rejected, hzf.last_blip / 1e6);
                 blips_logged = hzf.rejected, blip_log_ns = now;
             }
-        }
             // (a blip is not the display's period either: taken as it, one long frame lost the game's vsync a refresh and
             // put its poses, and the in-betweens' times, a refresh or more too far ahead)
             if (hzf.hz > 0 && !hz_filter_same(hzf.hz, 1e9f / (float)period)) period = (int64_t)(1e9 / hzf.hz);
-        // The game's rate at the display's (hz_filter.h hz_rule): 60 FPS at a multiple of 60 Hz, held at 30 FPS at a
+        }
         atomic_store(&g_xr.grid_period, period);  // (the display's grid: the re-shown refreshes' display times, xr_reshow_times)
         atomic_store(&g_xr.grid_t, fs.predictedDisplayTime);
+        // The game's rate at the display's (hz_filter.h hz_rule): 60 FPS at a multiple of 60 Hz, held at 30 FPS at a
         // multiple of 30 (90), 60 FPS with an uneven cadence at the others (72, 80, 144). LARECOMP_XR_FPS=60 (a test):
         // 60 FPS at 90 Hz too, uneven; =30 (a test): held at 30 at 120 Hz too, as the pacer holds it on the headset when
         // the GPU frame does not fit 60, the pacer's 120 Hz budgets kept. The VR tab's Refresh Rate changes the 90 Hz

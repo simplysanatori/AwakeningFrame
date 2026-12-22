@@ -179,7 +179,9 @@ typedef struct {
     int lead_n;
     bool lead_long;
     _Atomic int grid;              // (LARECOMP_XR_INBETWEEN) sets on the display's grid as with those modes (xr_set_grid)
-    _Atomic uint64_t rs_fell;      // refreshes whose own drawn image was not finished in time (end_frame; xr_ib_fell)
+    _Atomic uint64_t rs_fell;      // refreshes whose own drawn image was not finished in time (end_frame), or not even
+                                   // submitted (xr_ib_ready); xr_ib_fell
+    _Atomic int64_t ended_t;       // the display time of the latest refresh ended (end_frame)
     // (LARECOMP_XR_INBETWEEN) the set submitted last, which the render thread draws in-between images for after it went to
     // the XR thread (xr_ib_*: render thread only; the set itself is then g_xr.pending or g_xr.shown, found by serial)
     struct {

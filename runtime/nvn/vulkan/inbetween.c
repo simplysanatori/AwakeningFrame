@@ -148,6 +148,7 @@ static struct {
     int mode;                  // the mode they are made in (engaged)
     double lead_ms;            // (mode 2) L
     uint64_t fell_prev, w_fell;  // (xr_ib_fell at the last window's end)
+    int w_gone;                // in-betweens drawn for a set already replaced
     int w_late;                // in-betweens the render thread came to after their time
     int over, under;           // windows in a row over the budget / under 85% of it
     double ratio_gpu, ratio_cpu;  // one in-between's time over the game frame's (measured, averaged over windows; 1 until then)
@@ -219,15 +220,18 @@ static void rule(void) {
     uint64_t area = area_now(), fell_now = xr_ib_fell();
     if (area != S.area) {  // (the window's frames were the area left: a window of the new one decides for it)
         S.area = area;
-        S.wn = S.wib = S.wimg = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
+        S.wn = S.wib = S.wimg = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
         return;
     }
     if (S.wn < WIN) return;
-    bool unfinished = S.engaged && now - S.back_at > 1500000000ull && S.wimg >= WIN / 4 && fell_now - S.w_fell > (uint64_t)S.wimg / 2;
     double n = S.wn, gpu_f = S.w_gpu / n, cpu_f = median(S.w_cpu, S.wn);
     double refr = S.refr, per = S.per, budget = refr * per, most = ceil(refr - 0.01);  // (most: the longest frame's refreshes)
     int mode = S.engaged ? S.mode : atomic_load(&g_want);
     double nib = refr - 1 + (mode == 2);  // (in-betweens a frame)
+    // (enough of them to judge by: a quarter of the frames, or at the rates with fewer, 72 Hz, half of what those give)
+    int tried = S.wimg + S.w_gone;
+    bool unfinished = S.engaged && now - S.back_at > 1500000000ull && tried >= fmax(3, fmin(WIN / 4, 0.5 * nib * n)) &&
+                      fell_now - S.w_fell > (uint64_t)tried / 2;
     double ib_gpu, ib_cpu;  // (one in-between)
     if (S.engaged && S.wimg > 0 && S.wimg >= 0.5 * nib * S.wn) {
         // (the test's time stands for a heavier frame, which each in-between repeats; the ratios are averaged so that
@@ -313,7 +317,7 @@ static void rule(void) {
             (unsigned long long)rm, (unsigned long long)rc, (unsigned long long)sk[0], (unsigned long long)sk[1], (unsigned long long)sk[2]);
         memset(&st, 0, sizeof st);
     }
-    S.wn = S.wib = S.wimg = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.w_fell = fell_now;
+    S.wn = S.wib = S.wimg = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.w_fell = fell_now;
 }
 
 // (device.c, VR dynamic resolution) the game frame's GPU budget: while in-betweens are made each image of the frame
@@ -429,7 +433,7 @@ static void frame_inbetweens(void) {
         // (both eyes drawn, or what was acquired goes back: a size of 0)
         if (xr_ib_ready(k, seq, drawn == 3 ? g_ext.width : 0, g_ext.height)) st.made++, got++;
         else if (drawn != 3) st.failed++;
-        else st.gone++;
+        else st.gone++, S.w_gone++;
     }
     for (int k = 1; k < n; k++) xr_ib_ready(k, 0, 0, 0);  // (those not made after a break: their images back)
     interp_replay_last(false);

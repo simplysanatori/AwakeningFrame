@@ -565,6 +565,9 @@ bool xr_ib_ready(int k, uint64_t seq, uint32_t w, uint32_t h) {
     pthread_mutex_lock(&g_xr.mu);
     XrSet *s = g_xr.pending.valid && g_xr.pending.serial == g_xr.ib.serial ? &g_xr.pending
              : g_xr.shown_any && g_xr.shown.serial == g_xr.ib.serial ? &g_xr.shown : NULL;
+    // (submitted after its refresh ended, or after the set was replaced: end_frame saw no image there to count as late)
+    if (both && (!s || (s == &g_xr.shown && atomic_load(&g_xr.ended_t) >= s->grid0 + k * s->period - s->period / 2)))
+        atomic_fetch_add(&g_xr.rs_fell, 1);
     if (s && both && !s->rs_has[i][0] && !s->rs_has[i][1]) {
         for (int e = 0; e < 2; e++) s->rs_has[i][e] = true, s->rs_img[i][e] = g_xr.ib.img[i][e], s->rs_views[i][e] = g_xr.ib.views[i][e];
         s->rs_ok[i] = true, s->rs_rel[i] = false, s->rs_seq[i] = seq, s->rs_wait[i] = g_xr.ib.late[i], s->rs_w[i] = w, s->rs_h[i] = h;
