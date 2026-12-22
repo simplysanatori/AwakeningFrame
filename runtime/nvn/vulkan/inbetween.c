@@ -30,8 +30,8 @@
 // game frame's GPU time, the in-betweens' (measured while made, else the game frame's times their ratio to it, averaged
 // over the half seconds measured) and the compositor's (LARECOMP_XR_INBETWEEN_RESERVE_MS a refresh, 1.5) against the
 // frame's refreshes; the render thread's own time for the frame (its CPU time between two sets, the replays left out:
-// its waits for the game's lists, the GPU and the display are not work, and counted as such they kept the in-betweens
-// out of the overworld on a PC where a frame took 5 ms of a refresh pair's 16.7), its wait for the refresh and the
+// its waits for the game's lists, the GPU and the display are not work, and counted as such they put the in-betweens
+// aside in the Field once on a PC, docs/af/STEREO.md), its wait for the refresh and the
 // replays against the same (the half second's median: a stall is not what an area costs; a half second is in one area,
 // begun again at a change). Whether the thread really is on time shows in the images: when the XR thread finds more than
 // half of a half second's in-betweens unfinished at their refresh, they do not fit either. With VR Dynamic Resolution

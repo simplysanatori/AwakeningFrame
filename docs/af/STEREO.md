@@ -416,7 +416,8 @@ Where they are made: only where they fit. Every half second these are checked:
   Frame's 1728 there is none and nothing changes;
 - the render thread: its own CPU time for the frame, the wait for the refresh and the replays, against the longest
   frame's refreshes. Up to 0.3.0 this was the time from the views' latch to the set's submission, waits included, and
-  that kept the in-betweens out of the overworld on a PC (0.2.0, RTX 3080: 12 to 21 ms by that count, 5 ms of work);
+  that put them aside in the Field once on a PC (0.2.0, RTX 3080: 12.2 ms by that count; about 5 ms of work in Mabe
+  with the mock headset);
 - the images: more than half of a half second's in-betweens not finished for their refresh (the XR thread's count).
 
 Over in two half seconds in a row: they step aside (an `[inbetween]` line at each change) and the area (the level and
