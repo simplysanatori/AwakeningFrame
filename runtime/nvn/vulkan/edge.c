@@ -408,8 +408,9 @@ static const char *tint_fs =
     "  k = 0.0;\n" \
     "  bool blk = max(s.r, max(s.g, s.b)) <= 0.0, one = u.ea.x < 1.5;\n" \
     "  if (blk && one) return s;\n" \
-    "  vec2 g = q * u.fz.xy / B, fr = fract(g);\n" \
-    "  ivec2 M = ivec2(floor(g));\n" \
+    "  vec2 g = q * u.fz.xy / B;\n" \
+    "  ivec2 M = ivec2(floor(g + 0.002));\n"  /* (stretched, a pixel can lie on two texels' border: the one the sampler, in 1/256 steps, takes) */ \
+    "  vec2 fr = g - vec2(M);\n" \
     "  float d, dl, dt_, dr, db;\n" \
     "  if (B.x * B.y > 1.5) d = dcell(M, B), dl = dcell(M + ivec2(-1, 0), B), dr = dcell(M + ivec2(1, 0), B), dt_ = dcell(M + ivec2(0, -1), B), db = dcell(M + ivec2(0, 1), B);\n" \
     "  if (B.x * B.y > 1.5) dl = is_geo(dl) ? dl : d, dr = is_geo(dr) ? dr : d, dt_ = is_geo(dt_) ? dt_ : d, db = is_geo(db) ? db : d;\n"  /* (fade_low has the void's outline) */ \
