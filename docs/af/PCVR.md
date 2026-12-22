@@ -117,6 +117,18 @@ of the rates above (docs/af/STEREO.md "In-between frames").
 A `vr_inbetween_frames` line already in `larecomp.ini` is used as it is. The game writes every setting when it saves
 one, so an older install usually has the line, with 0: turn the row on in the VR tab (In-between Frames).
 
+The double image on an RTX 3080 with the mock headset (3036x3036 eyes, a recorded head track, 67 to 78 ms latch to
+display, the game at 60 FPS): how much the error of the shown pose changes from one refresh to the next, in degrees.
+
+| | off, rms / p95 | on, rms / p95 |
+|---|---|---|
+| house, 120 Hz | 0.64 / 1.40 | 0.31 / 0.64 |
+| Mabe Village, 120 Hz | 0.69 / 1.49 | 0.37 / 0.83 |
+| house, 90 Hz | 0.73 / 1.57 | 0.40 / 0.85 |
+| Mabe Village, 90 Hz | 0.73 / 1.60 | 0.48 / 1.05 |
+
+What is left is the headset's own prediction being wrong by a different amount on each refresh.
+
 What it does not fix: things that move by themselves (Link, enemies, the table following Link) still step once a game
 frame. At 90 Hz with the game at 30 FPS that is one step every three refreshes.
 
