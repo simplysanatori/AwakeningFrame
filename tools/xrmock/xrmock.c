@@ -58,6 +58,8 @@
 //                            eye image, its content's shift against a reference image, measured without stalling the
 //                            loop (tools/xrmock/shift-report.py, step-report.py); per ended frame an "end" line with its
 //                            projection and quad layer counts, a refresh without a projection layer too (bfi-report.py)
+//   MOCK_XR_SHIFT_PROBE=0    the poses only, no image copied or measured: measuring takes the frame loop 8 to 11 ms a
+//                            refresh with eyes of 3036x3036 (a PC headset's), which then runs at 60 instead of 120
 //   MOCK_XR_SHIFT_REF=<s>    the reference image: each eye's first image this many seconds in (30)
 //   MOCK_XR_SHIFT_DUMP=<dir> also write the probed images (the centre 2/3, luma, half size) as PGM, for the
 //   MOCK_XR_SHIFT_DUMP_AT=a,b  display times a to b seconds (tools/xrmock/reproj-report.py: per refresh, the content
@@ -1063,6 +1065,7 @@ static XrResult XRAPI_CALL mBeginFrame(XrSession s, const XrFrameBeginInfo* bi) 
 // pose is what the image claims.  tools/xrmock/shift-report.py compares them.
 static double gShiftRef = 30.0, gDumpFrom = 1e9, gDumpTo = -1;
 static const char* gDumpDir;
+static int gShiftProbe = 1;  // MOCK_XR_SHIFT_PROBE
 #define SHIFT_SUB 2
 #define SHIFT_TAGS 64
 static struct { int frame, eye, sc, rel; XrTime display, located; XrPosef pose; XrFovf fov; int used, w, h; } gShiftMeta[SHIFT_TAGS];
@@ -1227,7 +1230,7 @@ static void shiftLayer(int frame, const XrCompositionLayerProjection* p, XrTime 
         Chain* c = chainOf(p->views[v].subImage.swapchain);
         if (!c) continue;
         rel[v] = c->releases, scid[v] = chainId(p->views[v].subImage.swapchain);
-        if (c->releases != c->probed && c->lastReleased >= 0) {
+        if (gShiftProbe && c->releases != c->probed && c->lastReleased >= 0) {
             int k = gShiftTag % SHIFT_TAGS;
             // the centre two thirds of the eye
             int w = c->w * 2 / 3, h = c->h * 2 / 3;
@@ -1950,6 +1953,7 @@ static void init(void) {
     if ((v = getenv("MOCK_XR_TRACE"))) gTrace = fopen(v, "w");
     if ((v = getenv("MOCK_XR_SHIFT"))) gShift = fopen(v, "w");
     if ((v = getenv("MOCK_XR_SHIFT_REF"))) gShiftRef = atof(v);
+    if ((v = getenv("MOCK_XR_SHIFT_PROBE"))) gShiftProbe = atoi(v) != 0;
     if ((v = getenv("MOCK_XR_SHIFT_DUMP"))) gDumpDir = v;
     if ((v = getenv("MOCK_XR_FLICK")) && *v) gFlickDir = v;
     if ((v = getenv("MOCK_XR_FLICK_AT"))) sscanf(v, "%lf,%lf", &gFlickFrom, &gFlickTo);
