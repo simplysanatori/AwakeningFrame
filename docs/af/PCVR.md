@@ -22,8 +22,8 @@ Without `PCVR=1` both targets build upstream's flat packages, without the VR mod
 
 The Makefile switch, for any build: `XR=auto` (default: the VR mode when `DEPS` has the OpenXR headers, as the Frame
 and desktop test builds have always done), `XR=0` (never), `XR=1` (stop if the headers are missing). `PCVR=1` adds
-`LARECOMP_PCVR`: VR and In-between Frames by default (below). A build folder holds one kind: make does not rebuild an object when only its
-flags change, so the packages use `build/linux/x86_64/game-pcvr` and `build/win-release-pcvr`.
+`LARECOMP_PCVR`: VR and In-between Frames by default (below). A build folder holds one kind: make does not rebuild an
+object when only its flags change, so the packages use `build/linux/x86_64/game-pcvr` and `build/win-release-pcvr`.
 
 ## The OpenXR loader
 
@@ -120,6 +120,8 @@ one, so an older install usually has the line, with 0: turn the row on in the VR
 What it does not fix: things that move by themselves (Link, enemies, the table following Link) still step once a game
 frame. At 90 Hz with the game at 30 FPS that is one step every three refreshes.
 
+With Black Frame Insertion on as well, a refresh with its own picture is lit, so nothing flashes where the in-betweens
+are made. Turn In-between Frames off for the flashing.
 
 ## What a PC headset does not have
 

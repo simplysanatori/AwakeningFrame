@@ -361,8 +361,7 @@ Outdoors, Link walking with Smooth follow and a still head: the re-shown refresh
 with `follow`. A still head: the drawn images are byte for byte the set's own (`LARECOMP_XR_REPROJ_SKIP=0`), and by
 default none are drawn.
 
-## In-between frames (`LARECOMP_XR_INBETWEEN`; `runtime/nvn/vulkan/inbetween.c`, off by default,
-on in the PC VR packages)
+## In-between frames (`LARECOMP_XR_INBETWEEN`; `runtime/nvn/vulkan/inbetween.c`, off by default, on in the PC VR packages)
 
 The other way to give the re-shown refreshes images of their own: the game frame's command lists run again through
 the stereo executor for each, with views located for that refresh. Frame interpolation's log of the frame
@@ -400,7 +399,7 @@ How far ahead the views are located is the lead: the refresh the sets are finish
 (xr_loop.c `lead_note`). While in-betweens are made it is the latest one the sets and in-betweens of the last two
 seconds or so needed, hitches left out, because each change of it is itself one doubled image. The time a present waited
 for the set before it is taken off: a set held for its refresh makes the next present wait, and with that wait counted
-one hitch left the lead three refreshes too long for good.
+a hitch can leave the lead refreshes too long (seen once: Mabe with the game at 30 FPS, 122 ms latch to display against 91).
 
 Executions of the eye passes per game frame at 120 Hz: `1` two (the set and one in-between), `2` three (the set, never shown, and
 two). On is `1`: on the desktop at the house (xrmock, the owner's recorded head track, the double image measured from
