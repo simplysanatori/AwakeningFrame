@@ -32,6 +32,7 @@ size_t rt_lz4_decompress(const uint8_t *src, size_t srclen, uint8_t *dst, size_t
     return n < 0 ? 0 : (size_t)n;
 }
 const char *larecomp_version(void) { return "mvshader-harness"; }
+bool plat_replace_file(const char *from, const char *to) { return rename(from, to) == 0; }
 bool shader_seen_on(void) { return false; }
 void shader_seen_note(const ShaderRec *r) { (void)r; }
 bool shader_seen_shipped(const char *line) { (void)line; return false; }

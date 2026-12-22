@@ -180,6 +180,8 @@ PlatProc plat_spawn_no_cfg(const char *const argv[], const char *log_path, bool 
 #endif
 void plat_proc_kill(PlatProc p);             // end it and what it started (then it's gone: no wait)
 bool plat_remove_tree(const char *dir);      // rm -rf
+// rename() that replaces an existing `to` in one step (Windows' rename refuses one). On failure `to` is untouched.
+bool plat_replace_file(const char *from, const char *to);
 // dir is synced to a cloud drive: the service's name ("OneDrive" on Windows: under a OneDrive folder, or a cloud
 // file; "iCloud Drive" on iOS), NULL when not (always on macOS / Linux)
 const char *plat_cloud_synced(const char *dir);
