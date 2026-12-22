@@ -131,7 +131,7 @@ What the pass does now (Fade only, `fade_aa` and `fade_low` in edge.c). It needs
 - Full rate: a pixel whose depth jumps against a neighbour (2% of the distance, by the second difference, so a slope is
   no jump) follows the outline up to 16 px each way to where it steps, takes the straight line through those steps, and
   mixes the two sides by the share of the pixel each covers. Each side has its own colour and its own factor, and the mix
-  is of light (gamma taken off). Any other pixel comes out exactly as before.
+  is of light (gamma taken off). Any other pixel comes out as before.
 - Foveated blocks: the depth has every pixel, so a block's share of geometry is counted from all of them. The block's
   colour (a neighbour's, if its own sample fell in the void) is faded by that share.
 - A void pixel with some colour in it takes the factor of the geometry beside it, or goes black. A few very faint specks are left with foveation.
@@ -226,16 +226,19 @@ share, two nearness passes, main) with a full barrier after each: the void share
 to come down: skip the tint pass on most frames (it is smoothed over 0.8 s anyway), cut the void share to 4 x 4 taps per
 block at 1/4 size, `LARECOMP_VR_EDGE_BENCH` to see which pass costs what.
 
-The outlines blended (`LARECOMP_VR_EDGE_AA`, 2026-12-22, RTX 3080 under xrmock, 1728 x 1728, `ab` in one run, ms per eye):
+The outlines blended (`LARECOMP_VR_EDGE_AA`, 2026-12-22, RTX 3080 under xrmock, 1728 x 1728, `ab` in one run, ms per eye,
+both eyes' mean, a quiet machine):
 
 | | off | on |
 |---|---|---|
 | `all`, foveation off, Mabe | 0.10 | 0.18 |
 | `all`, foveation off, the forest | 0.08 | 0.17 |
-| 1, the Frame's settings (1536, High), Mabe | 0.08 | 0.10 |
+| 1, the Frame's settings (1536, High), Mabe | 0.13 | 0.19 |
+| 1, the Frame's settings, the forest | 0.19 | 0.25 |
 
-The last row is about a quarter more of the pass. Not measured on the Frame yet; there Table Edge as a whole costs 0.5 to
-0.8 ms a frame (PASSES.md), so a quarter of it would be 0.12 to 0.2.
+Level 1 was made cheaper after that (one depth read less, less work in the rings): in Mabe with the Frame's settings
+0.16 off, 0.18 on (the GPU clocked lower in that run), so 0.02 ms an eye, 10 to 25% of the pass. Not measured on the
+Frame. Table Edge as a whole costs 0.5 to 0.8 ms a frame there (PASSES.md), so expect 0.1 to 0.2 ms.
 
 ## Passthrough probe (`tools/xrblendprobe`)
 
