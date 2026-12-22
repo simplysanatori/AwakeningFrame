@@ -10,6 +10,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #define XR_USE_GRAPHICS_API_VULKAN
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -956,4 +957,46 @@ void mockvk_compositor_stop(char* out, size_t cap) {
                  gComp.worst, gComp.late, 100.0 * gComp.late / gComp.n);
     }
     CDEV(vkDeviceWaitIdle)(gComp.dev);
+}
+
+// ---- MOCK_XR_QUEUE_STALL ---------------------------------------------------
+static VkSemaphore gStallSem;
+static uint64_t gStallVal;
+static struct timespec gStallAt;  // (this stall's end, CLOCK_MONOTONIC)
+static void* stallThread(void* arg) {
+    (void)arg;
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &gStallAt, NULL) == EINTR) {}
+    VkSemaphoreSignalInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+    si.semaphore = gStallSem;
+    si.value = gStallVal;
+    DEV(vkSignalSemaphore)(gDevice, &si);
+    return NULL;
+}
+int mockvk_queue_stall(double ms) {
+    static pthread_t th;
+    static int running;
+    if (!gQueue || !gDevice || !DEV(vkSignalSemaphore)) return -1;
+    if (!gStallSem) {
+        VkSemaphoreTypeCreateInfo ti = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo ci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &ti};
+        if (DEV(vkCreateSemaphore)(gDevice, &ci, NULL, &gStallSem) != VK_SUCCESS) { gStallSem = VK_NULL_HANDLE; return -1; }
+    }
+    if (running) pthread_join(th, NULL), running = 0;  // (stalls do not overlap)
+    uint64_t v = ++gStallVal;
+    clock_gettime(CLOCK_MONOTONIC, &gStallAt);
+    int64_t ns = gStallAt.tv_nsec + (int64_t)(ms * 1e6);
+    gStallAt.tv_sec += ns / 1000000000ll, gStallAt.tv_nsec = ns % 1000000000ll;
+    VkTimelineSemaphoreSubmitInfo tsi = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    tsi.waitSemaphoreValueCount = 1;
+    tsi.pWaitSemaphoreValues = &v;
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, &tsi};
+    si.waitSemaphoreCount = 1;
+    si.pWaitSemaphores = &gStallSem;
+    si.pWaitDstStageMask = &stage;
+    if (DEV(vkQueueSubmit)(gQueue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) return -1;
+    running = pthread_create(&th, NULL, stallThread, NULL) == 0;
+    if (!running) stallThread(NULL);
+    return 0;
 }

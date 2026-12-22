@@ -27,6 +27,10 @@
 //   MOCK_XR_PIPELINE=<n>     refreshes from xrWaitFrame's return to the predicted display time (2)
 //   MOCK_XR_DEADLINE_MS=<ms> an xrEndFrame later than this before the display time counts as late (period / 2)
 //   MOCK_XR_SKIP=0           a frame loop that falls behind loses refreshes (the wait grid jumps), as on a headset; 0 makes it catch up instead (on by default)
+//   MOCK_XR_WAIT_STALL=ms:from[:every[:until]]  xrWaitFrame blocks for ms once, `from` seconds in, then every `every`
+//                            seconds until `until` (a compositor that stalls: the refreshes meanwhile are lost)
+//   MOCK_XR_QUEUE_STALL=ms:from[:every[:until]]  the same, but the app's Vulkan queue does nothing for ms from that
+//                            refresh's xrEndFrame on (the GPU taken by others): xrWaitFrame keeps its pace
 //   MOCK_XR_EYE_SIZE=WxH     recommended per-eye size (1680x1760, the Frame's default at 120 Hz); max is 4096x4096
 //   MOCK_XR_IPD=<m>          eye separation (0.064)
 //   MOCK_XR_FOV=l,r,u,d      per-eye fov in degrees (-48,48,48,-48)
@@ -938,10 +942,33 @@ static XrResult XRAPI_CALL mPollEvent(XrInstance i, XrEventDataBuffer* ev) {
 
 // ---- frame loop -----------------------------------------------------------
 static int gWaits = 0;
+// MOCK_XR_WAIT_STALL / MOCK_XR_QUEUE_STALL: how long (ms) to stall now, 0: not
+typedef struct { int init, n; double ms, from, every, until; } Stall;
+static double stallDue(Stall* s, const char* env) {
+    static int64_t t0;  // (the session's start: gT0 moves with MOCK_XR_HZ's rates)
+    if (!t0) t0 = gT0;
+    if (!s->init) {
+        const char* e = getenv(env);
+        s->init = 1;
+        if (e && sscanf(e, "%lf:%lf:%lf:%lf", &s->ms, &s->from, &s->every, &s->until) < 2) s->ms = 0;
+    }
+    double t = (double)(nowNs() - t0) / 1e9;
+    if (s->ms <= 0 || t < s->from + s->n * s->every || (s->n && s->every <= 0) || (s->until > 0 && t > s->until)) return 0;
+    s->n = s->every > 0 ? (int)((t - s->from) / s->every) + 1 : 1;
+    trace("%s %.0f ms", env, s->ms);
+    fprintf(stderr, "xrmock: %s: %.0f ms at %.3f s\n", env, s->ms, t);
+    return s->ms;
+}
 static XrResult XRAPI_CALL mWaitFrame(XrSession s, const XrFrameWaitInfo* wi, XrFrameState* fs) {
     (void)s;
     (void)wi;
     if (!gSessionRunning) return XR_ERROR_SESSION_NOT_RUNNING;
+    static Stall stall;
+    double stall_ms = stallDue(&stall, "MOCK_XR_WAIT_STALL");
+    if (stall_ms > 0) {
+        struct timespec ts = {(time_t)(stall_ms / 1e3), (long)(fmod(stall_ms, 1e3) * 1e6)};
+        nanosleep(&ts, NULL);
+    }
     int64_t call = nowNs();
     {   // MOCK_XR_HZ's later rates: the refresh grid goes on from the next refresh at the new period
         static int nsch = -1, isch;
@@ -1465,6 +1492,9 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
         xrmock_error("xrEndFrame without xrBeginFrame");
         return XR_ERROR_CALL_ORDER_INVALID;
     }
+    static Stall stall;
+    double stall_ms = stallDue(&stall, "MOCK_XR_QUEUE_STALL");
+    if (stall_ms > 0 && mockvk_queue_stall(stall_ms) != 0) xrmock_error("MOCK_XR_QUEUE_STALL: no stall (no queue or timeline semaphores)");
     int64_t end = nowNs();
     int frame = gBeginRec.id, want = shotWanted(frame), wantEyes = want || gShotCarry;
     char req[400] = "";  // (MOCK_XR_SHOT_REQ: this frame's projection images to that prefix)

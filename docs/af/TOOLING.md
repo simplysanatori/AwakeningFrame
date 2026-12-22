@@ -36,6 +36,7 @@ Settings are `MOCK_XR_*` environment variables; the full list is the header comm
 | Variable | Meaning |
 |---|---|
 | `MOCK_XR_HZ=120` | Display refresh (`90`, `72`). `xrWaitFrame` is paced on that clock; predicted display time is `MOCK_XR_PIPELINE` (2) refreshes after it returns. A frame loop that falls behind loses refreshes (`MOCK_XR_SKIP=0` makes it catch up instead). |
+| `MOCK_XR_WAIT_STALL=ms:from[:every[:until]]`, `MOCK_XR_QUEUE_STALL=ms:from[:every[:until]]` | A stall of `ms`, `from` seconds in, then every `every` seconds until `until`. The first blocks `xrWaitFrame` (the refreshes meanwhile are lost; the game waits for its vsync). The second leaves the refreshes alone and keeps the app's Vulkan queue from doing anything (the GPU taken by others; the game waits in `xr_set_begin`: `[vk] acquire blocked`). Each one is a line on stderr and in the trace. |
 | `MOCK_XR_SECONDS=20`, `MOCK_XR_FRAMES=n` | Session length; then STOPPING is sent (`0` = until the app quits). |
 | `MOCK_XR_TRACE=<file>` | Call trace, no times (diffable). |
 | `MOCK_XR_TIMING=<file>` | CSV, one line per frame: wait call / return / blocked ms, predicted display ms, period, begin, end, begin-to-end, end margin before display time, layers, refreshes lost, late. |

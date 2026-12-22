@@ -43,3 +43,6 @@ int mockvk_flick_collect(int* tag, int* w, int* h, uint8_t* out, int bg);
 // returns the global priority it got (0: none), -1 on failure. Stop writes a summary line into out.
 int mockvk_compositor_start(int64_t t0, int64_t period, double lead_ms, double from_s, int eye_w, int eye_h, const char* logpath);
 void mockvk_compositor_stop(char* out, size_t cap);
+// MOCK_XR_QUEUE_STALL: the app's queue does nothing more until `ms` from now (a submission waiting on a semaphore this
+// side signals then); returns 0, -1 without a queue or timeline semaphores. Call it with the app's queue free to use.
+int mockvk_queue_stall(double ms);
