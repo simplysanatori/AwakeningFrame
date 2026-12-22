@@ -395,17 +395,22 @@ the pixels of consecutive refreshes, `tools/xrmock/reproj-report.py`) the double
 `1` and 0.25 with `2`; on a steady 30 deg/s turn 0.25, 0.042 and 0.032. `2` takes off a further seventh for half as
 much again GPU and render-thread time, which the Steam Frame has nowhere (by estimate not even at the house at 1728).
 
-Where they are made: only where they fit. Every half second the game frame's GPU time, the in-betweens' (measured while
-made; else the game frame's times their ratio to it, averaged over the half seconds measured) and the compositor's (`LARECOMP_XR_INBETWEEN_RESERVE_MS`
-a refresh, 1.5) are checked against the frame's refreshes, and the render thread's time for the frame (from its views' latch to its
-set's submission: the waits for the game's lists and the GPU in it), the waits and the replays against the same (the render
-thread's times as the half second's median; a half second is in one area, begun again at a change).
+Where they are made: only where they fit. Every half second these are checked:
+
+- the GPU: the game frame's time, the in-betweens' (measured while made; else the game frame's times their ratio to it,
+  averaged over the half seconds measured) and the compositor's (`LARECOMP_XR_INBETWEEN_RESERVE_MS` a refresh, 1.5)
+  against the frame's refreshes. With Dynamic Resolution on, the game frame counts as what it can be brought down to
+  with eyes at least 1728 pixels wide (`output_scale_vr_least`): on a PC headset's 3036 there is room, on the Steam
+  Frame's 1728 there is none and nothing changes;
+- the render thread: its own CPU time for the frame, the wait for the refresh and the replays, against the longest
+  frame's refreshes. Up to 0.3.0 this was the time from the views' latch to the set's submission, waits included, and
+  that kept the in-betweens out of the overworld on a PC (0.2.0, RTX 3080: 12 to 21 ms by that count, 5 ms of work);
+- the images: more than half of a half second's in-betweens not finished for their refresh (the XR thread's count).
+
 Over in two half seconds in a row: they step aside (an `[inbetween]` line at each change) and the area (the level and
-the camera's zone box) is noted; there they come back only once the estimate is under 85% for two seconds and a hold
-has passed (3 s, doubled for each step aside within 10 s of the last return, 60 s at most). Where the frame's own
-render-thread time grows with them (the GPU and the queue busier; Mabe on the desktop) the estimate without them is
-low: such an area gets a try at those growing intervals, each over within a second; a stall that put them aside where
-they fit costs only the hold. In an area not noted they come back as soon as it fits. While they are made, dynamic resolution gives each image of
+the camera's zone box) is noted. They come back there once the estimate is under 85% (95% where Dynamic Resolution holds
+the time) for two seconds and a hold has passed (3 s, doubled for each step aside within 10 s of the last return, 60 s
+at most). In an area not noted they come back as soon as it fits. While they are made, dynamic resolution gives each image of
 the frame its share of the refreshes less the compositor's. Stepped aside is the same as off: the frame is not logged,
 the sets are not on the grid, nothing is replayed, and Reprojection (`LARECOMP_XR_REPROJ`) acts as set; while they are
 made it does not run. A frame gets none when its log is not whole, the storage its draws read changed since, an object

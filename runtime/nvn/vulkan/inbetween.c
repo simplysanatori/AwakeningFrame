@@ -29,15 +29,19 @@
 // Where. Only where they fit, decided from measured times each half second (a [inbetween] line at each change): the
 // game frame's GPU time, the in-betweens' (measured while made, else the game frame's times their ratio to it, averaged
 // over the half seconds measured) and the compositor's (LARECOMP_XR_INBETWEEN_RESERVE_MS a refresh, 1.5) against the
-// frame's refreshes; the render thread's time for the frame (from its views' latch to its set's submission: the waits
-// for the game's lists and the GPU in it, as the next frame waits behind them), its waits for the refreshes and the
-// replays against the same (the render thread's, the half second's median: a stall is not what an area costs; a half
-// second is in one area, begun again at a change). Over in two half seconds in a row: stepped aside, and the area (the
-// level and the camera's zone box) noted; back there only once the estimate is under 85% for two seconds and a hold has
-// passed: 3 s, doubled for each step aside within 10 s of the last return, 60 s at most. The estimate without them is
-// low where the frame's own render-thread time grows with them (the GPU and the queue busier: Mabe on the desktop), so
-// such an area gets a try at those growing intervals, each ending within a second; a stall that put them aside where
-// they fit (a load, another program) costs only the hold. In an area not noted they come back as soon as it fits. While they are made, dynamic resolution gives each image of the
+// frame's refreshes; the render thread's own time for the frame (its CPU time between two sets, the replays left out:
+// its waits for the game's lists, the GPU and the display are not work, and counted as such they kept the in-betweens
+// out of the overworld on a PC where a frame took 5 ms of a refresh pair's 16.7), its wait for the refresh and the
+// replays against the same (the half second's median: a stall is not what an area costs; a half second is in one area,
+// begun again at a change). Whether the thread really is on time shows in the images: when the XR thread finds more than
+// half of a half second's in-betweens unfinished at their refresh, they do not fit either. With VR Dynamic Resolution
+// the game frame's GPU time counts as what it can bring it to (at least IB_LEAST_WIDTH pixels an eye, so nothing on the Steam Frame): it lowers
+// the eyes to the in-betweens' share once they are made, and before that it aims at a budget they never fit in beside
+// it. Over in two half seconds in a row: stepped aside, and the area (the
+// level and the camera's zone box) noted; back there only once the estimate is under 85% (95% where dynamic resolution
+// holds the time) for two seconds and a hold has
+// passed: 3 s, doubled for each step aside within 10 s of the last return, 60 s at most. A stall that put them aside
+// where they fit (a load, another program) costs only the hold. In an area not noted they come back as soon as it fits. While they are made, dynamic resolution gives each image of the
 // frame its share of the frame's refreshes less the compositor's (inbetween_dynres_ms). Stepped aside is the same as
 // off: no logging, no grid, no replays; Reprojection (LARECOMP_XR_REPROJ) acts there as set, and nowhere else (exec.c
 // stereo_eyes). A frame also gets none when its log is not whole (an overflow, a freed texture), the storage its draws
@@ -87,6 +91,8 @@ int scene_ring_phase(void);
 uint64_t renderer_exec_frame(void);
 uint64_t renderer_present_count(void);
 bool vk_gpu_split_ns(uint64_t out[4]);
+double output_scale_vr_least(double G, double least);
+#define IB_LEAST_WIDTH 1728  // (pixels: the eye width dynamic resolution may be counted on to go down to, to fit them; the Steam Frame's full one)
 
 static struct {
     bool init;
@@ -136,13 +142,14 @@ static struct {
     // stall, a level's load, is not what the area costs)
     int wn, wib;               // frames, frames with in-betweens made
     double w_gpu, w_ib_gpu, w_test;
-    double w_cpu[WIN], w_ib_cpu[WIN];  // the frame's, latch to set; its in-betweens' replays and their waits for the GPU
+    double w_cpu[WIN], w_ib_cpu[WIN];  // the render thread's CPU time: the frame's, one of its in-betweens'
+    uint64_t cpu_mark, prev_ns;        // its CPU time and the clock at the end of the last frame's in-betweens
     int refr;                  // refreshes a frame (the last seen)
     int64_t period;
     int mode;                  // the mode they are made in (engaged)
     double lead_ms;            // (mode 2) L
-    uint64_t fell_prev;
-    int w_late;                // (mode 2) in-betweens the render thread came to after their time
+    uint64_t fell_prev, w_fell;  // (xr_ib_fell at the last window's end)
+    int w_late;                // in-betweens the render thread came to after their time
     int over, under;           // windows in a row over the budget / under 85% of it
     double ratio_gpu, ratio_cpu;  // one in-between's time over the game frame's (measured, averaged over windows; 1 until then)
     uint64_t area, aside_until, back_at, hold_ns;
@@ -195,25 +202,29 @@ static double median(double *v, int n) {
     return n & 1 ? t[n / 2] : (t[n / 2 - 1] + t[n / 2]) / 2;
 }
 
-static void rule(uint64_t latch) {
-    uint64_t sp[4], now = plat_now_ns();
+// one image's share of the game frame's refreshes, less the compositor's
+static double image_ms(double refr, double per, int mode) { return refr * (per - cfg.reserve_ms) / (refr + (mode == 2)); }
+
+static void rule(void) {
+    uint64_t sp[4], now = plat_now_ns(), cpu = plat_thread_cpu_ns();
     uint64_t gpu = vk_gpu_split_ns(sp) ? sp[0] + sp[1] : 0;
     S.frames++;
-    if (S.have_prev && gpu >= S.prev_gpu && latch && now > latch && now - latch < 200000000ull) {
-        double g = (gpu - S.prev_gpu) / 1e6, c = (now - latch) / 1e6;
+    if (S.have_prev && gpu >= S.prev_gpu && cpu >= S.cpu_mark && now - S.prev_ns < 200000000ull) {
+        double g = (gpu - S.prev_gpu) / 1e6, c = (cpu - S.cpu_mark) / 1e6;
         if (cfg.test_ms && (long)S.frames >= cfg.test_from && (cfg.test_to < 0 || (long)S.frames < cfg.test_to))
             g += cfg.test_ms, S.w_test += cfg.test_ms;
         S.w_gpu += g, S.w_cpu[S.wn++] = c;
     }
     S.prev_gpu = gpu, S.have_prev = true;
     S.w_ib_gpu += interp_replay_gpu_take();  // (finished since the last frame: the in-betweens of a frame or two before)
-    uint64_t area = area_now();
+    uint64_t area = area_now(), fell_now = xr_ib_fell();
     if (area != S.area) {  // (the window's frames were the area left: a window of the new one decides for it)
         S.area = area;
-        S.wn = S.wib = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0;
+        S.wn = S.wib = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
         return;
     }
     if (S.wn < WIN) return;
+    bool unfinished = S.engaged && now - S.back_at > 1500000000ull && fell_now - S.w_fell > (uint64_t)S.wib / 2 && S.wib >= S.wn / 2;
     double n = S.wn, gpu_f = S.w_gpu / n, cpu_f = median(S.w_cpu, S.wn);
     int refr = S.refr > 1 ? S.refr : 2;
     double per = S.period > 0 ? S.period / 1e6 : 1000.0 / 120, budget = refr * per;
@@ -222,11 +233,14 @@ static void rule(uint64_t latch) {
     if (S.engaged && S.wib >= S.wn / 2) {
         // (the test's time stands for a heavier frame, which each in-between repeats; the ratios are averaged so that
         // one slow window, a stall, does not keep them out of an area afterwards)
-        ib_gpu = S.w_ib_gpu / S.wib / nib + S.w_test / n, ib_cpu = median(S.w_ib_cpu, S.wib) / nib;
+        ib_gpu = S.w_ib_gpu / S.wib / nib + S.w_test / n, ib_cpu = median(S.w_ib_cpu, S.wib);
         if (gpu_f > 0.5) S.ratio_gpu = 0.75 * S.ratio_gpu + 0.25 * ib_gpu / gpu_f;
         if (cpu_f > 0.2) S.ratio_cpu = 0.75 * S.ratio_cpu + 0.25 * ib_cpu / cpu_f;
     } else ib_gpu = S.ratio_gpu * gpu_f, ib_cpu = S.ratio_cpu * cpu_f;
-    double need_gpu = gpu_f + nib * ib_gpu + refr * cfg.reserve_ms;
+    // (dynamic resolution brings a frame over an image's share down to it, or as far as it may)
+    double img = 0.92 * image_ms(refr, per, mode), gpu_at = gpu_f > img ? fmin(gpu_f, fmax(img, output_scale_vr_least(gpu_f, IB_LEAST_WIDTH))) : gpu_f;
+    double need_gpu = gpu_at + nib * ib_gpu * (gpu_f > 0 ? gpu_at / gpu_f : 1) + refr * cfg.reserve_ms;
+    double back = gpu_at < gpu_f ? 0.95 : 0.85;
     // (the render thread: the frame, then each in-between after its refresh's wait, all before the next frame's lists;
     // mode 2: the first one may follow the frame directly)
     double need_cpu = fmax(cpu_f, (refr - 1) * per) + (mode == 2 ? 2 : 1) * ib_cpu;
@@ -238,7 +252,7 @@ static void rule(uint64_t latch) {
         S.lead_ms = S.lead_ms < 8 ? 8 : S.lead_ms > 60 ? 60 : S.lead_ms;
         S.fell_prev = fell;
     }
-    bool want = atomic_load(&g_want) > 0, fits = cfg.force || (need_gpu <= budget && need_cpu <= budget);
+    bool want = atomic_load(&g_want) > 0, fits = cfg.force || (need_gpu <= budget && need_cpu <= budget && !unfinished);
     if (!want) {
         if (S.engaged) note_change(false, "turned off", gpu_f, nib * ib_gpu, cpu_f, ib_cpu, budget, refr);
         S.over = S.under = 0;
@@ -249,7 +263,8 @@ static void rule(uint64_t latch) {
             S.hold_ns = hold > 60000000000ull ? 60000000000ull : hold;
             S.aside_until = now + S.hold_ns;
             if (!area_no_fit(area)) g_no_fit[g_no_fit_n++ % AREAS] = area;
-            note_change(false, need_gpu > budget ? "the GPU has no time for them here" : "the render thread has no time for them here",
+            note_change(false, need_gpu > budget ? "the GPU has no time for them here" : need_cpu > budget ? "the render thread has no time for them here"
+                                                                                       : "most were not finished for their refresh here",
                         gpu_f, nib * ib_gpu, cpu_f, ib_cpu, budget, refr);
             S.over = S.under = 0;
         }
@@ -270,7 +285,7 @@ static void rule(uint64_t latch) {
         }
         S.over = S.under = 0;
     } else {
-        S.under = need_gpu <= 0.85 * budget && need_cpu <= 0.85 * budget ? S.under + 1 : 0;
+        S.under = need_gpu <= back * budget && need_cpu <= 0.85 * budget ? S.under + 1 : 0;
         if (S.under >= 4 && now >= S.aside_until) {
             S.back_at = now;
             S.fell_prev = xr_ib_fell();
@@ -299,14 +314,14 @@ static void rule(uint64_t latch) {
             (unsigned long long)rm, (unsigned long long)rc, (unsigned long long)sk[0], (unsigned long long)sk[1], (unsigned long long)sk[2]);
         memset(&st, 0, sizeof st);
     }
-    S.wn = S.wib = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0;
+    S.wn = S.wib = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.w_fell = fell_now;
 }
 
 // (device.c, VR dynamic resolution) the game frame's GPU budget: while in-betweens are made each image of the frame
 // gets its share of the frame's refreshes, less the compositor's
 double inbetween_dynres_ms(double ms) {
     if (!S.engaged || S.period <= 0 || S.refr < 2) return ms;
-    double img = S.refr * (S.period / 1e6 - cfg.reserve_ms) / (S.refr + (S.mode == 2));
+    double img = image_ms(S.refr, S.period / 1e6, S.mode);
     return img < ms ? img : ms;
 }
 
@@ -337,15 +352,20 @@ static bool ib_target(int eye, VkImage *img, VkImageView *view, VkFormat *fmt, V
     return true;
 }
 
+static void frame_inbetweens(void);
 void inbetween_after_submit(void) {
     if (!cfg.init) cfg_init();
+    frame_inbetweens();
+    S.cpu_mark = plat_thread_cpu_ns(), S.prev_ns = plat_now_ns();
+}
+static void frame_inbetweens(void) {
     int64_t times[4];
     uint64_t latch = 0;
     bool hidden = false;
     int n = xr_ib_due(times, &latch, &hidden);  // (refresh k of times gets in-between k, 1 .. n - 1)
     if (n > 1) S.refr = n - hidden, S.period = times[1] - times[0];
     bool made = S.engaged;  // (the rule's decision applies from the next frame: this one was logged, or not, by the last)
-    rule(latch);
+    rule();
     if (!made) return;
     st.sets++;
     if (n < 2) { st.no_times++; return; }
@@ -357,7 +377,7 @@ void inbetween_after_submit(void) {
     if (!S.scale_ok || ax != S.ax || ay != S.ay) { st.scale++; return; }
     int64_t per = times[1] - times[0];
     uint64_t frame = renderer_exec_frame();  // (this present's game frame)
-    double cpu = 0, wait = 0;
+    double cpu = 0, own = 0, wait = 0;
     int got = 0;
     interp_replay_last(true);
     int64_t lead = (int64_t)((cfg.lead_ms ? cfg.lead_ms : S.lead_ms) * 1e6);
@@ -380,7 +400,7 @@ void inbetween_after_submit(void) {
         uint64_t at = hidden ? xr_plat_time(times[k] - lead) : latch + (uint64_t)k * (uint64_t)per, t0 = plat_now_ns();
         if (t0 > at + (hidden ? 1000000 : (uint64_t)per / 2)) st.late++, S.w_late++;  // (located later: predicted less far ahead)
         interp_replay_sleep_until(at);
-        uint64_t t1 = plat_now_ns();
+        uint64_t t1 = plat_now_ns(), c1 = plat_thread_cpu_ns();
         wait += (t1 - t0) / 1e6;
         // (the lock for each replay, not over the waits: the game thread's frees wait for it)
         bool locked = interp_replay_lock();
@@ -404,7 +424,7 @@ void inbetween_after_submit(void) {
         renderer_set_scale(sx, sy);
         stereo_replay_views_off();
         interp_replay_unlock();
-        cpu += (plat_now_ns() - t1) / 1e6;
+        cpu += (plat_now_ns() - t1) / 1e6, own += (plat_thread_cpu_ns() - c1) / 1e6;
         // (both eyes drawn, or what was acquired goes back: a size of 0)
         if (xr_ib_ready(k, seq, drawn == 3 ? g_ext.width : 0, g_ext.height)) st.made++, got++;
         else if (drawn != 3) st.failed++;
@@ -413,6 +433,6 @@ void inbetween_after_submit(void) {
     for (int k = 1; k < n; k++) xr_ib_ready(k, 0, 0, 0);  // (those not made after a break: their images back)
     interp_replay_last(false);
     st.wait_ms += wait, st.cpu_ms += cpu;
-    if (got && S.wib < WIN) S.w_ib_cpu[S.wib++] = cpu;
+    if (got && S.wib < WIN) S.w_ib_cpu[S.wib++] = own / got;
 }
 #endif

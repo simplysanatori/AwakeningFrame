@@ -1273,6 +1273,13 @@ bool vr_headroom(void) {
 }
 static double vrd_pred(double G, double from, double to) { double r = to / from; return G * (0.5 + 0.5 * r * r); }
 static int vrd_on = -1, vrd_set = -1;
+static double vrd_p, vrd_min;  // (output_scale_vr_factor's: the eye width now, the least it may take)
+// (inbetween.c) a frame that takes G ms of GPU at the size the eyes are drawn at now: its time at the smallest size
+// dynamic resolution may take it to, not under `least` pixels wide. G itself when it is off or there already.
+double output_scale_vr_least(double G, double least) {
+    double lo = fmax(vrd_min, least);
+    return vrd_on > 0 && vrd_p > lo ? vrd_pred(G, vrd_p, lo) : G;
+}
 // (runtime/vr_settings.c, the VR tab's Dynamic Resolution row) on / off while the game runs; on starts at full size
 void diet_set_dynres(int on) { __atomic_store_n(&vrd_set, on != 0, __ATOMIC_RELAXED); }
 double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsigned eye_w) {
@@ -1297,6 +1304,7 @@ double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsi
         p = pmax, t0 = last_change = now;
         if (vrd_on) LOG("[vrdyn] eye resolution %.0f-%.0f of %u (LARECOMP_VR_DYNRES)\n", pmin, pmax, eye_w);
     }
+    vrd_p = p, vrd_min = pmin;
     if (!vrd_on || !eye_w) return 1.0;
     {   // LARECOMP_VR_DYNRES_STEP=<s>[,px,px...] (a test, off by default): the eye size on a schedule instead of by GPU
         // time - each size of the cycle (default: the floor, then the top) held s seconds - so a GPU fast enough never to
