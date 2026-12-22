@@ -554,7 +554,7 @@ refreshes) and the phase moves.
 | `LARECOMP_GPU_OVERLAP=0\|1` | the CPU / GPU overlap (VR default on, flat off on Turnip; docs/af/PASSES.md) |
 | `LARECOMP_VR_FOVEATION=off\|low\|medium\|high` | eye-tracked foveation of the eye passes (above) |
 | `LARECOMP_VR_FOVEATION_CAP=2`, `LARECOMP_VR_FOVEATION_RINGS=<f>` | tests: no rate coarser than 2x2; the rings' radii times f (above) |
-| `LARECOMP_VR_AA=fxaa\|smaa`, `LARECOMP_VR_UPSCALE=fsr` | anti-aliasing and upscale of the eyes (off; above) |
+| `LARECOMP_VR_AA=fxaa\|smaa`, `LARECOMP_VR_UPSCALE=fsr` | anti-aliasing and upscale of the eyes (off; SMAA in the PC VR packages, `VRS_AA_DEFAULT`; above) |
 | `LARECOMP_VR_LIGHT_TILES=0` | the game's own light tiles in the VR mode (default: one wide frustum per tile; above) |
 | `LARECOMP_MV=0\|1` | multiview stereo (default: on where the device has multiview): twins as layer 1, one run per list (above); 0: stereo v1; 1: the layered twins even without multiview |
 | `LARECOMP_MV_PASSES=0` | with `LARECOMP_MV=1`: the layered twins, but each list still runs once per eye |

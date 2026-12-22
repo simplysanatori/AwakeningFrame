@@ -51,15 +51,18 @@ typedef struct {
     bool bfi;          // Black Frame Insertion: each game frame on one refresh, black on the other (LARECOMP_XR_BFI)
 } VrSettings;
 
-// In-between Frames: on in the PC VR packages (make PCVR=1), whose GPUs have the time for them; off elsewhere (the Frame)
+// In-between Frames and SMAA: on in the PC VR packages (make PCVR=1), whose GPUs have the time for them; off elsewhere
+// (the Frame)
 #ifdef LARECOMP_PCVR
 #define VRS_INBETWEEN_DEFAULT true
+#define VRS_AA_DEFAULT VRS_AA_SMAA
 #else
 #define VRS_INBETWEEN_DEFAULT false
+#define VRS_AA_DEFAULT VRS_AA_OFF
 #endif
 #define VR_DEFAULTS {.refresh = VRS_REFRESH_120, .layout = VRS_LAYOUT_SWITCH, .turn = VRS_TURN_SMOOTH, .follow = VRS_FOLLOW_SMOOTH, \
                      .height_cm = 0, .dist_cm = 80, .size_pct = 100, .tilt_deg = 30, .edge = VRS_EDGE_OFF, .scene = VRS_SCENE_OFF, .foveation = VRS_FOV_HIGH, .dynres = true, \
-                     .hud_dist = 2.0f, .hud_width = 2.2f, .inbetween = VRS_INBETWEEN_DEFAULT}
+                     .hud_dist = 2.0f, .hud_width = 2.2f, .inbetween = VRS_INBETWEEN_DEFAULT, .aa = VRS_AA_DEFAULT}
 
 #ifdef __cplusplus
 extern "C" {

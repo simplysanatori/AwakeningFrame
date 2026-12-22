@@ -119,7 +119,7 @@ extern "C" void vr_tab_draw(float scale) {
 
     opt_section("Picture");
     grey(VRO_AA);
-    if (opt_choice("Anti-aliasing", &v.aa, g_vr_aa_names, VRS_N_AA, VRS_AA_OFF,
+    if (opt_choice("Anti-aliasing", &v.aa, g_vr_aa_names, VRS_N_AA, VRS_AA_DEFAULT,
                    desc(VRO_AA, "Smooths jagged edges. FXAA is quicker, SMAA keeps textures sharper. Both cost GPU time.")))
         changed(VRO_AA);
     grey(VRO_UPSCALE);

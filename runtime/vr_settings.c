@@ -101,7 +101,7 @@ bool vr_settings_parse(const char *key, const char *val) {
     else if (!strcmp(key, "panel_distance")) VR.hud_dist = clampf((float)atof(val), 0.8f, 4.0f);
     else if (!strcmp(key, "panel_width")) VR.hud_width = clampf((float)atof(val), 0.6f, 4.0f);
     else if (!strcmp(key, "pointer_hand")) VR.pointer_hand = pick(k_hand, VRS_N_HAND, val, VRS_HAND_RIGHT);
-    else if (!strcmp(key, "antialias")) VR.aa = pick(k_aa, VRS_N_AA, val, VRS_AA_OFF);
+    else if (!strcmp(key, "antialias")) VR.aa = pick(k_aa, VRS_N_AA, val, VRS_AA_DEFAULT);
     else if (!strcmp(key, "upscaler")) VR.upscale = pick(k_up, VRS_N_UP, val, VRS_UP_PLAIN);
     else if (!strcmp(key, "reprojection")) VR.reproj = pick(k_rs, VRS_N_RS, val, VRS_RS_OFF);
     else if (!strcmp(key, "inbetween_frames")) VR.inbetween = atoi(val) != 0;
