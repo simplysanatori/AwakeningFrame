@@ -29,7 +29,7 @@ bool maxwell_gmem_whole;
 bool maxwell_gmem_fs_miss;
 bool maxwell_glsl_stack_vars = true;
 bool maxwell_vr_light_tiles;
-bool maxwell_glsl_structured;  // static stacks + structured control flow by default (exec.c: Mali, Adreno)
+bool maxwell_glsl_structured;  // static stacks + structured control flow by default (exec.c: Mali, Adreno, NVIDIA, Intel)
 bool maxwell_glsl_fast_minmax;  // the GPU's min / max / clamp for fmin / fmax / saturate (exec.c: Android)
 bool maxwell_glsl_push;  // c1 inlined + push constants by default (exec.c: Mali, Adreno)
 bool maxwell_glsl_push_cb = true;  // the push constants part of it (exec.c: not on Qualcomm's own driver)

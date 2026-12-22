@@ -58,7 +58,7 @@ instance, and SteamVR does not (`xr_vk.c`: it says 1.2 and makes a 1.3 instance)
 
 The start screen in VR mode logs the choices as `[vk]` lines: `guest heap as driver memory (placed map ...)`,
 `shader global memory: the heap as driver memory, no copies` (copies profile: `copies of the bound buffers`), `guest heap
-bound to shaders in 128 MB chunks of the driver memory, by device address`, `structured shaders on (LARECOMP_VK_STRUCTURE)`,
+bound to shaders in 128 MB chunks of the driver memory, by device address`, `structured shaders on (structure on by LARECOMP_VK_STRUCTURE, static stacks on by LARECOMP_VK_STATIC_STACKS)`,
 `constant-buffer push constants on`, `lean usage on, SMAA stencil on`. The overlap, the write watch and the vertex cache are
 decided once the game runs (`GPU overlap on ... hash probe`, `storage write watch off`, `no page write tracking`); those lines
 are the ones to compare with a Frame log.
@@ -91,8 +91,8 @@ machine it runs on, and it uses patchelf). The root filesystem has no libXss, so
 every other SDL3 video and audio backend of the arm64 runner's build is in.
 
 `tools/qemu_vr.sh` runs that program in VR mode against an Arm64 build of the mock runtime, under qemu with the Frame's Turnip
-driver and Mesa's no-op msm shim, and prints the `[vk]` lines. It logs the Frame's own choices (`structured shaders on (default
-for this GPU)`, `lean usage on`, 8 px foveation texels, ...). The shim draws nothing, and qemu has no userfaultfd and no
+driver and Mesa's no-op msm shim, and prints the `[vk]` lines. It logs the Frame's own choices (`structured shaders on (structure on
+by default for this GPU, static stacks on by default for this GPU)`, `lean usage on`, 8 px foveation texels, ...). The shim draws nothing, and qemu has no userfaultfd and no
 placed memory mapping, so the guest heap falls back to copies there: the heap paths are not what the Frame runs.
 
 ## The Frame's shader compiler from the desktop
