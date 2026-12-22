@@ -239,8 +239,12 @@ both eyes' mean, a quiet machine):
 | 1, the Frame's settings, the forest | 0.19 | 0.25 |
 
 Level 1 was made cheaper after that (one depth read less, less work in the rings): in Mabe with the Frame's settings
-0.16 off, 0.18 on (the GPU clocked lower in that run), so 0.02 ms an eye, 10 to 25% of the pass. Not measured on the
-Frame. Table Edge as a whole costs 0.5 to 0.8 ms a frame there (PASSES.md), so expect 0.1 to 0.2 ms.
+0.16 off, 0.18 on (the GPU clocked lower in that run), so 0.02 ms an eye, 10 to 25% of the pass.
+
+On the Frame (2026-12-22, Adreno 750, xrmock at 120 Hz, 1680 x 1760, Mabe, foveation High with and without a gaze: the same) the
+fade takes 1.35 ms an eye, 1.06 without the outlines blended, 0.38 of it with no main pass at all. The whole game frame's GPU
+time: 11.0 ms with Table Edge off, 12.2 with Fade, 11.6 with `LARECOMP_VR_EDGE_AA=0`, 12.9 with the old fade
+(`LARECOMP_VR_EDGE_ROUND=0`). Leaving the outline search out where nothing is darkened saved nothing measurable there.
 
 ## Passthrough probe (`tools/xrblendprobe`)
 
