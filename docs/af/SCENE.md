@@ -89,7 +89,8 @@ frustum lets through, even those the executor then leaves out. Backdrop pays tha
 Two things the fill has to get right about its images:
 
 - **Each image has its own filled part.** With dynamic resolution the eye output fills only a part of its image (1536
-  of 1728: 0.89). The scene depth the fill gets is the game's quarter-size copy (480 x 270), which is always whole. The
+  of 1728: 0.89). The scene depth the fill goes by is the scene's own at the eye's size, which fills the same part, or in
+  a frame without it the game's quarter-size copy (480 x 270), which is always whole. The
   capture keeps both parts, and every sample goes through the part of the image it reads. Read with the colour's part,
   as it was, every depth sample was off by up to 11%: grid points got the depth of another place and the 8% test threw
   most cells out (fragments at 1728 after a capture at 1536, nothing at 1536), and the edge fill painted over drawn

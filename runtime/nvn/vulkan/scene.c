@@ -487,8 +487,18 @@ static void capture(const StereoEyePost *e) {
 
 typedef struct { float inv[16], cur[16], grid[4], cz[4], ce[4], sz[4], cdp[4]; } UBlock;
 // the image that says where the live scene has something (below 0.9999) and its filled part: the eye's scene depth
-// (view null), or on a capture frame the mask
+// (view null: the quarter-size copy), or on a capture frame the mask
 typedef struct { VkImageView view; float ax, ay; } Live;
+
+// The scene's own depth at the eye's size when the frame has it, as the edge pass (edge.c) reads it. Through the quarter-size
+// copy, whose texels are 3.6 x 6.4 eye pixels, the pixels beside every outline counted as drawn and stayed black: stairs
+// between the live scene and the fill.
+static Live live_depth(const StereoEyePost *e) {
+    static const VkComponentMapping id = {0};
+    TexBackend *f = e->depth_full;
+    VkImageView v = f ? vk_image_view(f, VK_IMAGE_VIEW_TYPE_2D, f->format, 0, 1, e->depth_full_layer, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT) : VK_NULL_HANDLE;
+    return v ? (Live){v, e->fax, e->fay} : (Live){VK_NULL_HANDLE, e->dax, e->day};
+}
 
 static bool fill(const StereoEyePost *e, const Live *live) {
     TexBackend *c = e->color, *d = e->depth;
@@ -860,7 +870,10 @@ void scene_eye_post(const StereoEyePost *e) {
     extern int game_level_overworld(void);
     bool edge = cfg.edge && game_level_overworld() == 1;  // (indoors the dark around a room is the game's look)
     if (mode != VR_SCENE_BACKDROP || !e->have_matrices || !init()) {
-        if (edge) edge_fill(e, false, NULL);
+        if (edge) {
+            Live live = live_depth(e);
+            edge_fill(e, false, &live);
+        }
         return;
     }
     static bool frame_map;  // this frame's outputs are the frame's before the wide culling (set at eye 0's)
@@ -895,7 +908,7 @@ void scene_eye_post(const StereoEyePost *e) {
     }
     // (a capture frame, both eyes) what the wide culling added: out of the picture again, and of the depth the fills go by
     if (frame_map) map_note(e, e->eye == 0);
-    Live live = {VK_NULL_HANDLE, e->dax, e->day};
+    Live live = live_depth(e);
     if (e->capture && mask_live(e)) live = (Live){g.mask.view, 1.0f, 1.0f};
     bool drawn = cap.valid && fill(e, &live);
     if (edge) edge_fill(e, drawn, &live);
