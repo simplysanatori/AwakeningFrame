@@ -418,7 +418,7 @@ static const char *tint_fs =
     "    vec4 a = textureGather(dt, c * iz), b = textureGather(dt, (c + 1.0) * iz);\n" \
     "    d = a.y, dl = a.x, dt_ = a.z, dr = b.z, db = b.x;\n" \
     "  }\n" \
-    "  if (!blk) { float d0 = dsample(q); k = fade_k(p, d0, is_geo(d0)); }\n" \
+    "  if (!blk) k = fade_k(p, d, is_geo(d));\n" \
     /* (a jump of 2% of the distance: the second difference against 1 / distance itself, all in the depth's own units) */ \
     "  float mn = min(d, min(min(dl, dr), min(dt_, db)));\n" \
     "  float w = (mn - u.zt.z) / u.zt.w;\n" \
@@ -475,7 +475,7 @@ static const char *tint_fs =
     "  }\n" \
     "  float cov = n / (B.x * B.y);\n" \
     "  if (cov <= 0.0) return fade_px(p, k);\n" \
-    "  if (cov >= 1.0) return fade_aa(p, B, vec2(1.0), k);\n" \
+    "  if (cov >= 1.0) return u.ea.x < 1.5 ? fade_px(p, k) : fade_aa(p, B, vec2(1.0), k);\n"  /* (1: the void's outline only) */ \
     "  vec3 c = ccell(M, B);\n" \
     "  if (max(c.r, max(c.g, c.b)) <= 0.0) {\n" \
     "    float w = 0.0;\n" \
@@ -485,7 +485,7 @@ static const char *tint_fs =
     "    }\n" \
     "    c /= max(w, 1.0);\n" \
     "  }\n" \
-    "  k = fade_k(p, dm, true) * sqrt(cov);\n" \
+    "  k = fade_k(p, dm, true) * cov;\n"  /* (not the root of it: the image is interpolated between block centres as it is, and so the middle of that ramp lies on the outline) */ \
     "  return c * k;\n" \
     "}\n"
 

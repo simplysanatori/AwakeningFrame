@@ -107,9 +107,43 @@ everywhere: the overworld, interiors, dungeons, side views.
 | `LARECOMP_VR_EDGE_FIT=0` | overworld: the fixed circle about the anchor (as before), no fit, no fade to the culled floor |
 | `LARECOMP_VR_EDGE_SMOOTH=0` | foveation's blocks left as they are |
 | `LARECOMP_VR_EDGE_SMOOTH=all` | (a test) with Table Edge off too: the fade's main pass with every pixel kept whole, only to smooth foveation's blocks (one full-size pass per eye, plus the block-centre images) |
+| `LARECOMP_VR_EDGE_AA=0\|1\|all` | the outlines blended (above); `ab`: a test, off and on in turn, 2 s each, with the GPU time of each in the log |
+| `LARECOMP_VR_EDGE_DEBUG=12`, `13` | what blending the outlines changed at full rate: x8 over a dark copy, or white where a pixel changed at all |
 | `LARECOMP_VR_EDGE_DEBUG=6` | the factor in red, geometry in green, over the dimmed eye (unsmoothed, no fit's floor fade) |
 | `LARECOMP_VR_EDGE_ROUND=1` | (off) each pixel's ray from its output row: the fade round as described above ("The fade's rows" below); the draws past it are then left out |
 | `LARECOMP_VR_EDGE_BLACK=<units>` | (overworld fit) black past this at the most, `W` 40% of it: a smaller round table; with `_ROUND=1` the culling follows it |
+
+### The outlines' stairs (2026-12-22)
+
+Far outlines and the fade's edge showed stair steps. Where they came from (same pose, one thing changed at a time):
+
+- The eyes have no anti-aliasing by default, so an outline is one sample a pixel: 1 px stairs. The factor comes from the
+  same depth and jumps with it, so on a fading outline both the colour and the factor step.
+- With foveation the outer ring is shaded in 4 x 4 blocks (4.5 px in the eye image at 1536). The block smoothing takes one
+  depth and one colour at each block's centre, so a block on an outline was all there or all gone: the biggest stairs,
+  and on the Frame the far trees are in that ring. With foveation off they are 1 px.
+- The far side is where the contrast is worst: the fade leaves it fully lit against black ("The fade's rows" below).
+- Pixels in the void that hold a share of a neighbour's colour (the stretch from a lower dynres size, blocks, FXAA, SMAA)
+  got the factor of the floor behind them, often 1: dotted lit lines and specks floating in the black.
+
+What the pass does now (Fade only, `fade_aa` and `fade_low` in edge.c). It needs no pass or image of its own:
+
+- Full rate: a pixel whose depth jumps against a neighbour (2% of the distance, by the second difference, so a slope is
+  no jump) follows the outline up to 16 px each way to where it steps, takes the straight line through those steps, and
+  mixes the two sides by the share of the pixel each covers. Each side has its own colour and its own factor, and the mix
+  is of light (gamma taken off). Any other pixel comes out exactly as before.
+- Foveated blocks: the depth has every pixel, so a block's share of geometry is counted from all of them. The block's
+  colour (a neighbour's, if its own sample fell in the void) is faded by that share.
+- A void pixel with some colour in it takes the factor of the geometry beside it, or goes black. A few very faint specks are left with foveation.
+- With `LARECOMP_VR_AA` on, the colour is blended already, and only the factor is corrected.
+
+`LARECOMP_VR_EDGE_AA`: 0 off, 1 only outlines against black or in the fade, `all` (2) every outline with a depth jump. Not
+set: 1 on an integrated GPU (the Frame), `all` on others. At 1 a black pixel is left at once (most of the eye), so the
+line runs half a pixel inside the lit side.
+
+What it does not do, and `LARECOMP_VR_AA` does: edges inside a surface (texture, shadow, highlights), and all outlines
+with Table Edge on Off or Passthrough. Putting the fade before FXAA or SMAA would not help the default, where neither
+runs, and would cost one more full-size pass: the fade is drawn straight into the XR image.
 
 ### The fade's rows (2026-11-18)
 
