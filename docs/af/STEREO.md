@@ -108,7 +108,7 @@ and it works in both of Turnip's modes (sysmem and GMEM).
 
 The game has no anti-aliasing of its own, and the runtime's SMAA runs on the window image, which in VR holds the HUD
 only (and the VR diet leaves it out there: PASSES.md). Silhouettes, the table's cut and the fade's outline are drawn
-with one sample a pixel. `LARECOMP_VR_AA` and `LARECOMP_VR_UPSCALE` (the VR tab's Anti-aliasing and Upscaler rows, live)
+with one sample a pixel (with Table Edge on Fade its pass blends them itself: EDGE.md "The outlines' stairs"). `LARECOMP_VR_AA` and `LARECOMP_VR_UPSCALE` (the VR tab's Anti-aliasing and Upscaler rows, live)
 run a pass or more on each eye's output in `vk_stereo_eyes` (exec.c `vr_eye_post`), before it is drawn into the XR eye
 image by the present or by the edge pass (which reads the processed colour: `edge_color_override`):
 
