@@ -110,7 +110,7 @@ everywhere: the overworld, interiors, dungeons, side views.
 | `LARECOMP_VR_EDGE_AA=0\|1\|all` | the outlines blended (above); `ab`: a test, off and on in turn, 2 s each, with the GPU time of each in the log |
 | `LARECOMP_VR_EDGE_DEBUG=12`, `13` | what blending the outlines changed at full rate: x8 over a dark copy, or white where a pixel changed at all |
 | `LARECOMP_VR_EDGE_DEBUG=6` | the factor in red, geometry in green, over the dimmed eye (unsmoothed, no fit's floor fade) |
-| `LARECOMP_VR_EDGE_ROUND=1` | (off) each pixel's ray from its output row: the fade round as described above ("The fade's rows" below); the draws past it are then left out |
+| `LARECOMP_VR_EDGE_ROUND=0` | each pixel's ray from the colour's mirrored row, as before: the far side stays lit and the draws past the fade are kept ("The fade's rows" below) |
 | `LARECOMP_VR_EDGE_BLACK=<units>` | (overworld fit) black past this at the most, `W` 40% of it: a smaller round table; with `_ROUND=1` the culling follows it |
 
 ### The outlines' stairs (2026-12-22)
@@ -153,17 +153,16 @@ runs, and would cost one more full-size pass: the fade is drawn straight into th
 Each pixel's ray is taken from the colour image's row (`q`, `qmap(p)`): `1 - 2 q.y`. With the game's lower-left origin
 (`renderer_origin_lower_left()`, 1 in the overworld) that row is the output's mirrored, so the fade reads the top of the
 eye as its bottom: a far pixel at the top gets the ray of a near one, steep down, and its point on the table (the ray
-times its depth) lands near the eye. `scene.c` (`(g.y * 2 - 1) * ce.w`) and `foveation.c` turn the row by the origin;
-the fade does not. Seen at the beach (Field_16E), the owner's rig, seated: the factor (`LARECOMP_VR_EDGE_DEBUG=6`) is 1
+times its depth) lands near the eye. That was the fade until 2026-12-22 (`LARECOMP_VR_EDGE_ROUND=0` now). `scene.c` (`(g.y * 2 - 1) * ce.w`) and `foveation.c` turn the row by the origin;
+that fade did not. Seen at the beach (Field_16E), the owner's rig, seated: the factor (`LARECOMP_VR_EDGE_DEBUG=6`) is 1
 along the top rows, posts 24 units from the centre (black past 21.8) are lit, and void pixels whose rays are nearly
-level read 1. So today's fade is not round about the table's centre: far rows stay lit well past its black radius (the dark
+level read 1. So that fade was not round about the table's centre: far rows stay lit well past its black radius (the dark
 band is mostly the corners: rays far to the side).
 The other modes (Black, fog, gradient, passthrough) use the same ray expression in the main pass; untouched.
 
-`LARECOMP_VR_EDGE_ROUND=1` takes the row from the output position (`p`, as the colour is shown), in the Fade mode only
+The default now takes the row from the output position (`p`, as the colour is shown), in the Fade mode only
 (`fw.w`): the top rows go black past the radius, the corners darken. It changes the picture (at Mabe, seated: the
-houses past the weathercock go black; in Marin and Tarin's house a blue glow lit above the back wall goes), so it is
-off by default; the owner chooses. Only with it does `edge_fade_disc` answer, and so only then do the
+houses past the weathercock go black; in Marin and Tarin's house a blue glow lit above the back wall goes). Only with it does `edge_fade_disc` answer, and so only then do the
 eyes' passes leave out the draws past the circle (PASSES.md "Draws the eyes cannot see") and the table's culling camera
 take no more than the square the fade can light (`vr_cull_note_fade`, `LARECOMP_VR_CULL_FADE=0`: not). Without it a
 smaller black radius (`LARECOMP_VR_EDGE_BLACK`) would cut the culling to a square the fade does not end inside: a

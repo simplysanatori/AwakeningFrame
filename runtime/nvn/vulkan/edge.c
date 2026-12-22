@@ -51,7 +51,7 @@ static struct {
     float black;               // fade, overworld fit: black past this at the most (LARECOMP_VR_EDGE_BLACK; radius + width)
     bool aa_ab;                // LARECOMP_VR_EDGE_AA=ab, a test: 0 and 1 in turn, 2 s each (before / after and GPU time in one run)
     int aa;                    // fade: the outlines blended (LARECOMP_VR_EDGE_AA): 0 no, 1 where the fade darkens or the void is, 2 all, -1 by the GPU
-    bool round;                // fade: each pixel's ray from its output row (LARECOMP_VR_EDGE_ROUND=1; see fade_k)
+    bool round;                // fade: each pixel's ray from its output row (default; LARECOMP_VR_EDGE_ROUND=0: not; see fade_k)
 } cfg;
 
 // LARECOMP_VR_EDGE_DEPTH=quarter: the passes read the game's quarter-size depth copy, as before (a comparison)
@@ -113,7 +113,7 @@ static void cfg_init(void) {
     // LARECOMP_VR_EDGE_BLACK=<units>: the fitted fade (overworld) black past this at the most, its width 40% of it as
     // always: a smaller round table for less to draw (the culling follows it, vr_cull_note_fade). Default radius + width
     cfg.black = (e = getenv("LARECOMP_VR_EDGE_BLACK")) && atof(e) > 0 ? (float)atof(e) : cfg.radius + cfg.width;
-    cfg.round = (e = getenv("LARECOMP_VR_EDGE_ROUND")) && atoi(e) == 1;
+    cfg.round = !(e = getenv("LARECOMP_VR_EDGE_ROUND")) || atoi(e) != 0;
     cfg.aa_ab = (e = getenv("LARECOMP_VR_EDGE_AA")) && !strcmp(e, "ab");
     cfg.aa = !e || cfg.aa_ab ? -1 : !strcmp(e, "all") ? 2 : atoi(e) < 0 ? 0 : atoi(e) > 2 ? 2 : atoi(e);
     g_depth_quarter = (e = getenv("LARECOMP_VR_EDGE_DEPTH")) && !strcmp(e, "quarter");
@@ -123,7 +123,7 @@ static void cfg_init(void) {
     if (cfg.mode == EDGE_FADE)
         LOG("[edge] mode fade: clear within %.1f units of the table's centre, black past %.1f (rooms: their farthest corner + %.1f at least)%s%s\n",
             cfg.radius, cfg.radius + cfg.width, cfg.room_margin, cfg.black < cfg.radius + cfg.width ? "; fitted (overworld): black past LARECOMP_VR_EDGE_BLACK at most" : "",
-            cfg.round ? "; rays from the output's rows (LARECOMP_VR_EDGE_ROUND=1)" : "");
+            cfg.round ? "" : "; rays from the colour's mirrored rows, not round (LARECOMP_VR_EDGE_ROUND=0)");
     else
     LOG("[edge] mode %s, fog %.2f..%.2f x pivot distance, edge fade radius %.3f of the height x %.2f, haze desat %.2f x%.2f%s\n",
         cfg.mode == EDGE_BLACK ? "black" : cfg.mode == EDGE_FOG ? "fog" : cfg.mode == EDGE_GRADIENT ? "gradient" : cfg.mode == EDGE_FADE ? "fade" : "passthrough",
@@ -301,8 +301,8 @@ static const char *tint_fs =
 // meets the floor) against the round fade, and against the edges of the floor the culling draws (nothing past them
 // is drawn, so the fade has ended before them: a cut never shows). The ray's height comes from q, the colour's row:
 // with the game's lower-left origin (the overworld's) that is mirrored, the top of the eye taken for its bottom, and
-// the fade is not round (far rows lit past the black radius, near ones dimmed). LARECOMP_VR_EDGE_ROUND=1 (fw.w) takes
-// it from p, the output's row, as the colour is shown; docs/af/EDGE.md "The fade's rows"
+// the fade is not round (far rows lit past the black radius, near ones dimmed). So it is taken from p, the output's row, as
+// the colour is shown (fw.w; LARECOMP_VR_EDGE_ROUND=0: from q, the old way); docs/af/EDGE.md "The fade's rows"
 // (fade) the treated pixel at output position p (a black pixel stays black: its depth is not read, and the void is
 // most of the eye)
 #define FADE_FUNCS \
@@ -464,19 +464,32 @@ static const char *tint_fs =
     "  ivec2 b = ivec2(B);\n" \
     "  vec2 p = out_pos((vec2(M) + 0.5) * B), iz = 1.0 / vec2(textureSize(dt, 0));\n" \
     "  float n = 0.0, dm = 1.0;\n" \
+    "  ivec2 gp = ivec2(0), vp = ivec2(0);\n"  /* (a pixel of the block with geometry, one of the void) */ \
     "  if (b.x > 1 && b.y > 1) {\n" \
     "    for (int y = 1; y < b.y; y += 2) for (int x = 1; x < b.x; x += 2) {\n" \
     "      vec4 g = textureGather(dt, clamp(vec2(M * b + ivec2(x, y)), vec2(1.0), u.fz.xy - 1.0) * iz);\n" \
     "      n += dot(vec4(lessThan(g, vec4(0.9999))), vec4(1.0));\n" \
     "      dm = min(dm, min(min(g.x, g.y), min(g.z, g.w)));\n" \
+    "      for (int i = 0; i < 4; i++) {\n" \
+    "        ivec2 q = ivec2(x, y) - ivec2(i == 0 || i == 3 ? 1 : 0, i > 1 ? 1 : 0);\n" \
+    "        if (is_geo(g[i])) gp = q; else vp = q;\n" \
+    "      }\n" \
     "    }\n" \
     "  } else for (int y = 0; y < b.y; y++) for (int x = 0; x < b.x; x++) {\n" \
     "    float d = texelFetch(dt, min(M * b + ivec2(x, y), ivec2(u.fz.xy) - 1), 0).r;\n" \
     "    n += is_geo(d) ? 1.0 : 0.0, dm = min(dm, d);\n" \
+    "    if (is_geo(d)) gp = ivec2(x, y); else vp = ivec2(x, y);\n" \
     "  }\n" \
     "  float cov = n / (B.x * B.y);\n" \
     "  if (cov <= 0.0) return fade_px(p, k);\n" \
     "  if (cov >= 1.0) return u.ea.x < 1.5 ? fade_px(p, k) : fade_aa(p, B, vec2(1.0), k);\n"  /* (1: the void's outline only) */ \
+    "  ivec2 lim = ivec2(u.fz.xy) - 1;\n" \
+    "  vec3 v = texelFetch(ct, min(M * b + vp, lim), 0).rgb;\n" \
+    "  if (max(v.r, max(v.g, v.b)) > 0.0) {\n"  /* (the void is lit: the Backdrop, a glow without depth. Each side's colour by its share) */ \
+    "    float kg = fade_k(p, dm, true), kv = fade_k(p, 1.0, false);\n" \
+    "    k = mix(kv, kg, cov);\n" \
+    "    return mix(v * kv, texelFetch(ct, min(M * b + gp, lim), 0).rgb * kg, cov);\n" \
+    "  }\n" \
     "  vec3 c = ccell(M, B);\n" \
     "  if (max(c.r, max(c.g, c.b)) <= 0.0) {\n" \
     "    float w = 0.0;\n" \

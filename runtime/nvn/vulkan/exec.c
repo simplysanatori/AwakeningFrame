@@ -8069,8 +8069,8 @@ static int ring_box_class(const float blo[3], const float bhi[3], uint64_t frame
 // ---- (VR) the draws the eyes cannot see (docs/af/PASSES.md "Draws the eyes cannot see"). The game culls on its game
 // thread with one frustum, the table's culling camera (vr_cull.c): a rectangle about the table's centre, cut to the
 // bounding rectangle of what both eyes see of it. The executor knows more for a draw with a world box (ring_world_box):
-// where this frame's own eye cameras look and, with Table Edge Fade made round (LARECOMP_VR_EDGE_ROUND=1: as drawn by
-// default the fade's rows are mirrored and it lights draws past its black radius, edge.c fade_k), where it is black.
+// where this frame's own eye cameras look and, with Table Edge Fade (not with LARECOMP_VR_EDGE_ROUND=0: the
+// fade's rows are mirrored then and it lights draws past its black radius, edge.c fade_k), where it is black.
 // A draw whose box is
 //   - wholly past the fade's black circle (edge_fade_disc, plus seen_margin for the table moving between that pass and
 //     this frame). Only while both eyes are inside the circle: then nothing past it can stand in front of what lies

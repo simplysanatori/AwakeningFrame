@@ -189,9 +189,9 @@ around a Backdrop capture. Table Edge Off and Passthrough get view and shadow (b
 
 | Variable | Meaning |
 |---|---|
-| `LARECOMP_VR_CULL_DRAWS` | unset / `1`: all; `0`: none; or a list of `view`, `shadow`, `fade` (any separator: `view+shadow`). `fade` acts only with `LARECOMP_VR_EDGE_ROUND=1` |
+| `LARECOMP_VR_CULL_DRAWS` | unset / `1`: all; `0`: none; or a list of `view`, `shadow`, `fade` (any separator: `view+shadow`). `fade` acts with Table Edge Fade, not with `LARECOMP_VR_EDGE_ROUND=0` |
 | `LARECOMP_VR_CULL_DRAWS_MARGIN=<units>` | the fade's margin (1) |
-| `LARECOMP_VR_EDGE_ROUND=1` | (off; EDGE.md) the fade made round: then the fade cull, and the table's culling camera cut to the square the fade can light (`vr_cull_note_fade`, `LARECOMP_VR_CULL_FADE=0`: not) |
+| `LARECOMP_VR_EDGE_ROUND=0` | (EDGE.md) the fade not round, as it was; without this: the fade cull, and the table's culling camera cut to the square the fade can light (`vr_cull_note_fade`, `LARECOMP_VR_CULL_FADE=0`: not) |
 | `LARECOMP_VR_EDGE_BLACK=<units>` | (off) a smaller round table: with the round fade, the game's culling follows it |
 | `LARECOMP_VR_DRAWLOG=<frame>[,...]`, `LARECOMP_VR_DRAWLOG_FRAMES=<n>` | every draw of eye 0's run of those frames: pass, count, instances, blend, box, class; the frame's table, fade, light and eyes. `tools/cull_check/drawlog.py <log> [--mirror]`: per pass, a histogram by distance from the table's centre, what lies past the clear / black radius or outside both views, the casters' sweep, the trade for smaller radii (`--mirror`: the fade as drawn without the round fade) |
 
@@ -200,7 +200,7 @@ tilt 25, height -0.31, Follow Smooth; Table Edge Fade, eyes 1728 x 1728, `MOCK_X
 seated 25 degrees down; draws of the eyes' full-size depth pass left out of all, indices in thousands per pass; casters
 of the shadow pass):
 
-| spot | default (view, shadow) | with `LARECOMP_VR_EDGE_ROUND=1` |
+| spot | `LARECOMP_VR_EDGE_ROUND=0` (view, shadow) | default (round) |
 |---|---|---|
 | Mabe (Field_11C) | eyes 77 of 260 (216k of 857k), casters 18 of 282 | eyes 109 of 258 (325k of 850k), casters 101 of 280 |
 | Mysterious Forest (Field_06C) | 51 of 184 (117k of 641k), 20 of 185 | 74 of 184 (219k of 641k), 43 of 185 |

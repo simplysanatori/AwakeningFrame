@@ -3,7 +3,7 @@
 //                    stock screen's footprint, as before) | wide (the fixed 3.2:1.5) | stock (the game's own frustum)
 //   LARECOMP_VR_CULL_TABLE=<kx>,<kz>     the table: a rectangle about its centre, the stock screen's widest half-width and far
 //                                        reach on the floor times these (1.5,2); LARECOMP_VR_CULL_TABLE_UNITS=<x>,<z>: in units
-//   LARECOMP_VR_CULL_FADE=0              (Table Edge Fade made round, LARECOMP_VR_EDGE_ROUND=1) the table's culling camera
+//   LARECOMP_VR_CULL_FADE=0              (Table Edge Fade; not with LARECOMP_VR_EDGE_ROUND=0) the table's culling camera
 //                                        keeps the whole rectangle; by default it is cut to the square about the centre the
 //                                        fade can light (vr_cull_note_fade). Without the round fade there is no cut
 //   LARECOMP_VR_CULL_RECT=<kx>,<kz>      (camera) the floor rectangle: the stock screen footprint scaled about the table centre (1.2,1.0)
