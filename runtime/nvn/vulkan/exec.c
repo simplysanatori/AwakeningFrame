@@ -11172,7 +11172,9 @@ static int stereo_eyes(VkCommandBuffer cb, bool (*eye_target)(int, VkImage *, Vk
         float fx = b->scalable && b->ax > 0 ? b->sx / b->ax : 1, fy = b->scalable && b->ay > 0 ? b->sy / b->ay : 1;
         VkImageView src = raw_view_layer(b, ly);
         float sfx = fx, sfy = fy;
+        gp_mark(cb, "eye %d post (anti-aliasing, upscale)", eye);
         bool post = vr_eye_post(cb, b, ly, ext.width, ext.height, fx, fy, &src, &sfx, &sfy);
+        gp_mark(cb, "eye %d into the XR image (edge pass or present)", eye);
         bool up = post && (sfx != fx || sfy != fy);  // (upscaled into the XR image's size: the whole of it)
         filled[eye][0] = up ? ext.width : (uint32_t)lroundf(b->width * fx), filled[eye][1] = up ? ext.height : (uint32_t)lroundf(b->height * fy);
         edge_color_override(eye, post ? src : VK_NULL_HANDLE, sfx, sfy, vr_aa > 0);
@@ -11204,6 +11206,7 @@ static int stereo_eyes(VkCommandBuffer cb, bool (*eye_target)(int, VkImage *, Vk
         rec_CmdEndRendering(cb);
         drawn |= 1 << eye;
     }
+    gp_mark(cb, "(eyes done)");
     if (drawn == 3 && own) {
         stereo_set_views();  // (the layer: the poses these outputs were rendered with)
         extern bool inbetween_takes_set(void);  // (LARECOMP_XR_INBETWEEN: the set's later refreshes are in-betweens)
