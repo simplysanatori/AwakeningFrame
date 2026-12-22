@@ -361,7 +361,8 @@ Outdoors, Link walking with Smooth follow and a still head: the re-shown refresh
 with `follow`. A still head: the drawn images are byte for byte the set's own (`LARECOMP_XR_REPROJ_SKIP=0`), and by
 default none are drawn.
 
-## In-between frames (`LARECOMP_XR_INBETWEEN`; `runtime/nvn/vulkan/inbetween.c`, off by default)
+## In-between frames (`LARECOMP_XR_INBETWEEN`; `runtime/nvn/vulkan/inbetween.c`, off by default,
+on in the PC VR packages)
 
 The other way to give the re-shown refreshes images of their own: the game frame's command lists run again through
 the stereo executor for each, with views located for that refresh. Frame interpolation's log of the frame

@@ -22,7 +22,7 @@ Without `PCVR=1` both targets build upstream's flat packages, without the VR mod
 
 The Makefile switch, for any build: `XR=auto` (default: the VR mode when `DEPS` has the OpenXR headers, as the Frame
 and desktop test builds have always done), `XR=0` (never), `XR=1` (stop if the headers are missing). `PCVR=1` adds
-`LARECOMP_PCVR`: VR by default (below). A build folder holds one kind: make does not rebuild an object when only its
+`LARECOMP_PCVR`: VR and In-between Frames by default (below). A build folder holds one kind: make does not rebuild an object when only its
 flags change, so the packages use `build/linux/x86_64/game-pcvr` and `build/win-release-pcvr`.
 
 ## The OpenXR loader
@@ -104,7 +104,22 @@ The game is a 60 FPS game (`runtime/xr/hz_filter.h` `hz_rule`, tested by `tools/
 
 At the even rates the game's vsync counts refreshes, so it stays locked to the display; at the uneven ones it follows
 the display time. On a Quest: 120 Hz is the best choice (60 FPS, even); 90 Hz is even at 30 FPS and asks the least of the
-GPU; 72 and 80 Hz give 60 FPS with an uneven cadence. `LARECOMP_XR_FPS=60` at 90 Hz is the uneven 60 FPS test.
+GPU; 72 and 80 Hz give 60 FPS with an uneven cadence. The VR tab's 90 Hz (60 FPS, Test), or `LARECOMP_XR_FPS=60`, is
+60 FPS at 90 Hz, uneven too.
+
+## In-between Frames
+
+On by default in the PC VR packages (`LARECOMP_PCVR`; every other build has it off). A game frame stays up for two
+refreshes at 120 Hz, three at 90 Hz with the game at 30 FPS. Without in-betweens the later ones show the first one's
+view, and the world doubles when the head moves. With them each refresh is drawn for where the head is then, at any
+of the rates above (docs/af/STEREO.md "In-between frames").
+
+A `vr_inbetween_frames` line already in `larecomp.ini` is used as it is. The game writes every setting when it saves
+one, so an older install usually has the line, with 0: turn the row on in the VR tab (In-between Frames).
+
+What it does not fix: things that move by themselves (Link, enemies, the table following Link) still step once a game
+frame. At 90 Hz with the game at 30 FPS that is one step every three refreshes.
+
 
 ## What a PC headset does not have
 

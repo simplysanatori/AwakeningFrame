@@ -140,7 +140,7 @@ extern "C" void vr_tab_draw(float scale) {
     if (opt_choice("Reprojection", &v.reproj, g_vr_rs_names, VRS_N_RS, VRS_RS_OFF, desc(VRO_REPROJ, note)))
         changed(VRO_REPROJ);
     grey(VRO_INBETWEEN);
-    if (opt_toggle("In-between Frames", &v.inbetween, false,
+    if (opt_toggle("In-between Frames", &v.inbetween, VRS_INBETWEEN_DEFAULT,
                    desc(VRO_INBETWEEN, "Draws the world again for where your head is on the refreshes between game frames, "
                                        "so it stays still and sharp when you move your head. Used only where the GPU has time "
                                        "for it; elsewhere Reprojection or Black Frame Insertion acts. Costs GPU "

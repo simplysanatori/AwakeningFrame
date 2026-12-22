@@ -219,7 +219,8 @@ $(B)/rt/hle/input.o: RTFLAGS += -DLARECOMP_HAVE_XR
 $(B)/rt/main.o: RTFLAGS += -DLARECOMP_HAVE_XR
 RT_HDRS  += $(wildcard runtime/xr/*.h)
 ifeq ($(PCVR),1)
-$(B)/rt/main.o $(B)/rt/xr/xr_session.o: RTFLAGS += -DLARECOMP_PCVR
+$(B)/rt/main.o $(B)/rt/settings.o $(B)/rt/vr_settings.o $(B)/rt/xr/xr_session.o: RTFLAGS += -DLARECOMP_PCVR
+$(B)/rt/ui/vr_tab.o: UIFLAGS += -DLARECOMP_PCVR
 endif
 endif
 endif
