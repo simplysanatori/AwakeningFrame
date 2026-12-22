@@ -112,3 +112,14 @@ static inline bool hz_cadence_step(HzCadence *c, int64_t step_ns, int refreshes)
     if (c->acc > HZ_GAME_PERIOD_NS) c->acc = 0;
     return true;
 }
+
+// Right after a vsync: how many refreshes on the vsync `vsyncs` after it comes (2 while the game is held at 30), at an
+// even pace of period_ns a refresh. A game frame's images are shown for that many: at 90 Hz with the game at 60 FPS two
+// and one in turn.
+static inline int hz_cadence_next(const HzCadence *c, int64_t period_ns, int vsyncs) {
+    HzCadence n = *c;
+    int k = 0;
+    for (int v = 0; v < vsyncs; v++)
+        do k++; while (!hz_cadence_step(&n, period_ns, 1) && k < 16);
+    return k;
+}

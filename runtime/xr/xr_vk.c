@@ -446,7 +446,7 @@ int xr_reshow_times(int64_t times[4]) {
     int64_t d = s->vtime - g;
     int64_t n = d >= 0 ? (d + per / 2) / per : -((-d + per / 2) / per);
     s->grid0 = g + n * per, s->period = per;
-    int k = xr_refreshes_per_frame();
+    int k = atomic_load(&g_xr.grid) > 0 ? xr_refreshes_of(s->vref) : xr_refreshes_per_frame();
     if (k > XR_RESHOW_MAX + 1) k = XR_RESHOW_MAX + 1;
     if (k < 1) k = 1;
     // (xr_set_grid 2: every refresh an in-between, the set's own images only in their place when one is missing; its
@@ -455,6 +455,7 @@ int xr_reshow_times(int64_t times[4]) {
     // for the sets' own refreshes; with the own image hidden half the sets were lit a refresh late on the desktop)
     s->own_hidden = atomic_load(&g_xr.grid) == 2 && k <= XR_RESHOW_MAX && !xr_bfi_armed();
     if (s->own_hidden) s->grid0 -= per, k++;
+    s->refreshes = k;
     for (int i = 0; i < k; i++) times[i] = s->grid0 + i * per;
     return k;
 }
@@ -521,9 +522,7 @@ void xr_reshow_ready(int k, uint64_t seq, uint32_t w, uint32_t h) {
 int xr_ib_due(int64_t times[4], uint64_t *latch_ns, bool *own_hidden) {
     *latch_ns = g_xr.ib.serial ? g_xr.ib.latch_ns : 0;
     if (!g_xr.ib.serial || !g_xr.ib.grid0 || g_xr.ib.period <= 0 || !g_xr.ib.latch_ns) return 0;
-    int k = xr_refreshes_per_frame();
-    if (k > XR_RESHOW_MAX + 1) k = XR_RESHOW_MAX + 1;
-    if (g_xr.ib.own_hidden) k++;  // (xr_reshow_times: then at most XR_RESHOW_MAX)
+    int k = g_xr.ib.refreshes;
     for (int i = 0; i < k; i++) times[i] = g_xr.ib.grid0 + i * g_xr.ib.period;
     *latch_ns = g_xr.ib.latch_ns, *own_hidden = g_xr.ib.own_hidden;
     return k;

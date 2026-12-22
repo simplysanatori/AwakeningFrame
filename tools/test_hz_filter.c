@@ -118,6 +118,25 @@ static void rates(void) {
         snprintf(what, sizeof what, "%.0f Hz: the same vsyncs as before (%d differ)", hz, diff);
         check(diff == 0, what);
     }
+    // hz_cadence_next: each frame's refreshes, told at its vsync, are the ones it gets (the in-between frames' count)
+    static const struct { float hz; int test; } n[] = {{120, 0}, {119.88f, 0}, {90, 0}, {90, 60}, {89.91f, 60}, {72, 0}, {80, 0}, {144, 0}, {120, 30}};
+    for (unsigned i = 0; i < sizeof n / sizeof *n; i++) {
+        HzRule r = hz_rule(n[i].hz, n[i].test);
+        HzCadence c = {0};
+        hz_cadence_set(&c, &r);
+        int64_t period = (int64_t)(1e9 / n[i].hz);
+        int told = 0, since = 0, wrong = 0, frames = 0, vs = 0, seen[8] = {0};
+        for (int k = 0; k < 5000; k++) {
+            since++;
+            if (!hz_cadence_step(&c, period, 1) || (r.hold30 && (++vs & 1))) continue;
+            if (told) wrong += told != since, frames++, seen[since & 7]++;
+            told = hz_cadence_next(&c, period, r.hold30 ? 2 : 1), since = 0;
+        }
+        char what[128];
+        snprintf(what, sizeof what, "%.2f Hz%s: a frame's refreshes told at its vsync (1/2/3/4: %d/%d/%d/%d; %d of %d wrong)", n[i].hz,
+                 n[i].test ? n[i].test == 60 ? " (60)" : " (30)" : "", seen[1], seen[2], seen[3], seen[4], wrong, frames);
+        check(!wrong && frames > 1000, what);
+    }
     {   // skipped refreshes at 120 Hz (a step of 3 or 5): one vsync, the phase as the timed cadence had it
         HzRule r = hz_rule(120, 0);
         HzCadence c = {0};

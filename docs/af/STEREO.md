@@ -389,7 +389,13 @@ predicted less far ahead is a jump between them. So each refresh's image is pred
   (down 1 ms when the render thread came to over a tenth of them after their time: L is longer than the frame's latch
   to its present; else up 1 ms when an image was not finished in time, the XR thread's count; else down 0.1 ms); `LARECOMP_XR_INBETWEEN_LEAD_MS=<ms>` fixes it. One image more a frame than `1`.
 
-Executions of the eye passes per game frame: `1` two (the set and one in-between), `2` three (the set, never shown, and
+How many refreshes a frame is shown for is not the same for every frame at 72, 80, 90 (with the game at 60 FPS) and
+144 Hz. The XR thread knows it at the game's vsync (`hz_cadence_next`, hz_filter.h; tested by `tools/test_hz_filter.c`)
+and each set gets that many (`xr_refreshes_of`): at 90 Hz one in-between, then none, in turn. A frame shown once has
+its own images there and costs nothing more, so `1` draws one image a refresh at every rate, and the time a frame has is
+counted with the average (1.5 refreshes at 90 Hz).
+
+Executions of the eye passes per game frame at 120 Hz: `1` two (the set and one in-between), `2` three (the set, never shown, and
 two). On is `1`: on the desktop at the house (xrmock, the owner's recorded head track, the double image measured from
 the pixels of consecutive refreshes, `tools/xrmock/reproj-report.py`) the double image is 0.74 deg rms off, 0.29 with
 `1` and 0.25 with `2`; on a steady 30 deg/s turn 0.25, 0.042 and 0.032. `2` takes off a further seventh for half as

@@ -118,6 +118,19 @@ float xr_bfi_gain(void) {
 
 static _Atomic int g_per_frame = 2;  // (xr_refreshes_per_frame: the XR thread's cadence rule)
 int xr_refreshes_per_frame(void) { return atomic_load(&g_per_frame); }
+static _Atomic float g_per_frame_avg = 2;  // (on average: 1.5 at 90 Hz with the game at 60)
+float xr_refreshes_avg(void) { return atomic_load(&g_per_frame_avg); }
+// The last vsyncs' target times (XrSet.vref) and how many refreshes on the game's next frame comes (mu)
+#define XR_VSYNCS 8
+static struct { XrTime t; int n; } g_vsyncs[XR_VSYNCS];
+static int g_vsync_i;
+int xr_refreshes_of(XrTime vref) {
+    int n = 0;
+    pthread_mutex_lock(&g_xr.mu);
+    for (int i = 0; i < XR_VSYNCS && vref; i++) if (g_vsyncs[i].t == vref) n = g_vsyncs[i].n;
+    pthread_mutex_unlock(&g_xr.mu);
+    return n > 0 ? n : xr_refreshes_per_frame();
+}
 
 bool xr_active(void) { return g_xr.thread_on && g_xr.session; }
 bool xr_session_running(void) { return g_xr.running; }
@@ -185,6 +198,7 @@ void xr_set_submit(uint64_t seq) {
     memset(&g_xr.ib, 0, sizeof g_xr.ib);
     g_xr.ib.serial = s->serial, g_xr.ib.pair = s->pair, g_xr.ib.grid0 = s->grid0, g_xr.ib.period = s->period;
     g_xr.ib.latch_ns = s->latch_ns, g_xr.ib.space = s->space, g_xr.ib.own_hidden = s->own_hidden;
+    g_xr.ib.refreshes = s->refreshes;
     pthread_mutex_lock(&g_xr.mu);
     if (s->exec_eyes && s->rid[0] != s->rid[1]) st.eye_split++;
     g_xr.pending = *s;
@@ -736,6 +750,7 @@ static void *xr_thread(void *arg) {
         // the GPU frame does not fit 60, the pacer's 120 Hz budgets kept. The VR tab's Refresh Rate changes the 90 Hz
         // choice while the game runs (xr_set_game_fps).
         static HzCadence cad;
+        static bool held30;
         static bool bfi_rate;  // (LARECOMP_XR_BFI) a 60 FPS frame on two refreshes, evenly: 120 Hz (119.88), not held at 30
         {
             static int locked_key = -1;
@@ -752,6 +767,8 @@ static void *xr_thread(void *arg) {
                 hz_cadence_set(&cad, &rule);
                 float per = rule.hold30 ? g_xr.display_hz / 30 : g_xr.display_hz / 60;
                 atomic_store(&g_per_frame, (int)ceilf(per - 0.01f));
+                atomic_store(&g_per_frame_avg, per);
+                held30 = rule.hold30;
                 bfi_rate = rule.even && !rule.hold30 && fabsf(per - 2.0f) < 0.05f;
                 if (test60) LOG("[xr] test: 60 fps at %.0f Hz (uneven cadence)\n", g_xr.display_hz);
                 if (test30 && rule.hold30) LOG("[xr] test: the game held at 30 fps (LARECOMP_XR_FPS=30)\n");
@@ -795,6 +812,11 @@ static void *xr_thread(void *arg) {
         last_d = fs.predictedDisplayTime;
         st.refreshes++;
         if (hz_cadence_step(&cad, step, n_ref < 1 ? 1 : (int)n_ref)) {
+            pthread_mutex_lock(&g_xr.mu);
+            g_vsyncs[g_vsync_i].t = fs.predictedDisplayTime + 2 * period;
+            g_vsyncs[g_vsync_i].n = hz_cadence_next(&cad, period, held30 ? 2 : 1);
+            g_vsync_i = (g_vsync_i + 1) % XR_VSYNCS;
+            pthread_mutex_unlock(&g_xr.mu);
             atomic_store(&g_xr.target_time, fs.predictedDisplayTime + 2 * period);
             vi_external_vsync(now);
             st.vsyncs++;

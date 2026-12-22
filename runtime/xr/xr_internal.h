@@ -104,6 +104,7 @@ typedef struct {
     XrTime ready;           // (XR thread) the first refresh it was found finished at (it may wait for grid0 then)
     uint64_t serial;        // counts xr_set_submit: the set the in-between images are for (xr_ib_ready finds it by it)
     bool own_hidden;        // (xr_set_grid 2) grid0 is a refresh before its first: its own images are never shown there
+    int refreshes;          // (xr_reshow_times) the times it gave: its refreshes, and grid0 with own_hidden
     // (LARECOMP_XR_BFI, XR thread) the refresh it is due to be lit on (grid0; else its first) and whether it has been
     XrTime bfi_slot;
     bool bfi_lit;
@@ -186,6 +187,7 @@ typedef struct {
         uint64_t latch_ns;
         XrSpace space;
         bool own_hidden;
+        int refreshes;
         bool has[XR_RESHOW_MAX][2];
         uint32_t img[XR_RESHOW_MAX][2];
         XrView views[XR_RESHOW_MAX][2];
@@ -233,6 +235,9 @@ static inline int64_t xr_bfi_period(void) { return g_xr.display_hz > 1 ? (int64_
 // xr_loop.c: the refreshes a game frame is shown on at the display's rate now (2 at 120 Hz, 4 in the 30 FPS hold; the
 // larger count at an uneven rate)
 int xr_refreshes_per_frame(void);
+// (LARECOMP_XR_INBETWEEN) how many refreshes the game frame whose latch saw vsync target `vref` is shown for (XrSet.vref):
+// not the same for every frame at 90, 72, 80 or 144 Hz. xr_refreshes_per_frame's (the most) when that vsync is not known
+int xr_refreshes_of(XrTime vref);
 // xr_loop.c: sets are located on the display's grid and held for their refresh (LARECOMP_XR_REPROJ rot / pos / follow,
 // or in-between images: xr_set_grid)
 bool xr_grid_mode(void);

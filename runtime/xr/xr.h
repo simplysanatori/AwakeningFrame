@@ -169,6 +169,7 @@ void xr_set_grid(int mode);
 // first refresh, or with *own_hidden the refresh before it) and when its views were located (plat_now_ns; also
 // without times, 0 if none). Returns how many (0: none: no views, no grid); refresh k (1..) of them gets in-between k.
 int xr_ib_due(int64_t times[4], uint64_t *latch_ns, bool *own_hidden);
+float xr_refreshes_avg(void);  // refreshes a game frame is shown for, on average (2 at 120 Hz, 1.5 at 90 with the game at 60)
 uint64_t xr_plat_time(int64_t t);  // an XrTime on plat_now_ns's clock
 uint64_t xr_ib_fell(void);  // so far: refreshes whose drawn image (re-shown or in-between) was not finished in time
 // The views for refresh k (1..3) of that set, from one xrLocateViews at times[k] in its space, as a latch of their own
