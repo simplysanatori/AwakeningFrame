@@ -131,10 +131,13 @@ What the pass does now (Fade only, `fade_aa` and `fade_low` in edge.c). It needs
 - Full rate: a pixel whose depth jumps against a neighbour (2% of the distance, by the second difference, so a slope is
   no jump) follows the outline up to 16 px each way to where it steps, takes the straight line through those steps, and
   mixes the two sides by the share of the pixel each covers. Each side has its own colour and its own factor, and the mix
-  is of light (gamma taken off). Any other pixel comes out as before.
+  is of light (gamma taken off). Any other pixel comes out as before
+  (`LARECOMP_VR_EDGE_DEBUG=13`: 0.6 to 1.5% of the eye changed at full size; below it a few lines of pixels on two depth
+  texels' border may read the other one).
 - Foveated blocks: the depth has every pixel, so a block's share of geometry is counted from all of them. The block's
   colour (a neighbour's, if its own sample fell in the void) is faded by that share.
-- A void pixel with some colour in it takes the factor of the geometry beside it, or goes black. A few very faint specks are left with foveation.
+- A void pixel with some colour in it takes the factor of the geometry beside it, or goes black. A few very faint
+  specks are left with foveation.
 - With `LARECOMP_VR_AA` on, the colour is blended already, and only the factor is corrected.
 
 `LARECOMP_VR_EDGE_AA`: 0 off, 1 only outlines against black or in the fade, `all` (2) every outline with a depth jump. Not

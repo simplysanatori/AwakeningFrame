@@ -137,6 +137,8 @@ Cost: a full-size pass is about 0.25 to 0.3 ms an eye on the Frame (PASSES.md: A
 composite 0.26). FXAA is one such pass, SMAA three (its weights pass costs more on edges), FSR two. Measured on the
 headset 2026-11-18 (Valve's foveation layer off): the eyes took 14.2 ms of a 14.5 ms budget, so any of them makes the
 dynamic resolution step down.
+On an RTX 3080 (1728 x 1728, Mabe, 2026-12-22, `LARECOMP_GPUPROF_AT`, a busy machine): SMAA 0.16 ms an eye, FXAA 0.19 to
+0.24 with the GPU clocked lower; either is about twice the Fade pass of the same run.
 
 Limits: Passthrough turns void pixels transparent after the anti-aliasing, so the ramp on the void's side of an outline
 is dropped and the geometry's side keeps its blend toward black (a dark rim against the room). In the foveated rings the
