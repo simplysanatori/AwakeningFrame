@@ -19,6 +19,7 @@
 
 #include "../../platform.h"
 #include "../../rt.h"
+#include "../../settings.h"
 #include "../screen_filter.h"
 #include "../vr_cull.h"
 #include "foveation.h"
@@ -48,6 +49,8 @@ static struct {
     bool smooth_all;           // LARECOMP_VR_EDGE_SMOOTH=all: with Table Edge off too, the blocks smoothed (no fade)
     bool fit;                  // fade, overworld: fitted inside the floor the culling draws (LARECOMP_VR_EDGE_FIT=0: not)
     float black;               // fade, overworld fit: black past this at the most (LARECOMP_VR_EDGE_BLACK; radius + width)
+    bool aa_ab;                // LARECOMP_VR_EDGE_AA=ab, a test: 0 and 1 in turn, 2 s each (before / after and GPU time in one run)
+    int aa;                    // fade: the outlines blended (LARECOMP_VR_EDGE_AA): 0 no, 1 where the fade darkens or the void is, 2 all, -1 by the GPU
     bool round;                // fade: each pixel's ray from its output row (LARECOMP_VR_EDGE_ROUND=1; see fade_k)
 } cfg;
 
@@ -111,6 +114,8 @@ static void cfg_init(void) {
     // always: a smaller round table for less to draw (the culling follows it, vr_cull_note_fade). Default radius + width
     cfg.black = (e = getenv("LARECOMP_VR_EDGE_BLACK")) && atof(e) > 0 ? (float)atof(e) : cfg.radius + cfg.width;
     cfg.round = (e = getenv("LARECOMP_VR_EDGE_ROUND")) && atoi(e) == 1;
+    cfg.aa_ab = (e = getenv("LARECOMP_VR_EDGE_AA")) && !strcmp(e, "ab");
+    cfg.aa = !e || cfg.aa_ab ? -1 : !strcmp(e, "all") ? 2 : atoi(e) < 0 ? 0 : atoi(e) > 2 ? 2 : atoi(e);
     g_depth_quarter = (e = getenv("LARECOMP_VR_EDGE_DEPTH")) && !strcmp(e, "quarter");
     float s = (e = getenv("LARECOMP_VR_SCALE")) && atof(e) > 0 ? (float)atof(e) : 0.067f;
     float d = (e = getenv("LARECOMP_VR_DIST")) && atof(e) > 0 ? (float)atof(e) : 1.0f;
@@ -190,6 +195,7 @@ void edge_set_mode(int vrs) {
     "  vec4 dk;    // fade: that floor on, the fade band inside its edges, the margin (units)\n"                        \
     "  vec4 ls;    // fade, foveated: the block-centre images' sizes (middle ring w h, outer w h)\n"                    \
     "  vec4 fz;    // foveated: the filled part in the foveated passes' pixels (w h), and that over the colour read's (zw)\n" \
+    "  vec4 ea;    // fade: outlines blended (LARECOMP_VR_EDGE_AA: 0 no, 1 in the fade, 2 all), the colour anti-aliased already\n" \
     "} u;\n"                                                                                                           \
     "layout(set = 0, binding = 1) uniform sampler2D dt;\n"                                                             \
     "layout(set = 0, binding = 2) uniform sampler2D ct;\n"                                                             \
@@ -338,15 +344,161 @@ static const char *tint_fs =
     "vec2 out_pos(vec2 sp) { return qmap(sp / u.fz.xy); }\n"  /* (colour pixel -> output position) */ \
     ""
 
+// (fade) the outlines blended (LARECOMP_VR_EDGE_AA, docs/af/EDGE.md "The outlines' stairs"). The colour and the factor
+// are read once a pixel, so both jump at an outline, and nothing smooths them after this pass. Where the depth jumps
+// between neighbouring pixels, the outline is followed along its row or column both ways to where it steps, which gives
+// the straight line it stands for, and the pixel is the share of each side that line leaves it: each side's own colour
+// times its own factor, so the factor is never taken from a mix of depths. Depth here is affine in 1 / distance, so a plane has no second
+// difference however shallow the view, and only a real jump counts. A cell is a pixel of the eye's output, or in the
+// foveated rings the block that was shaded once (B pixels). A black pixel (the void, most of the eye) is
+// left at once at level 1, and the line then runs inside the lit side's pixels alone, half a pixel in; level 2 reads its depths too, and
+// the line runs where it is.
+#define FADE_AA_FUNCS \
+    "float dcell(ivec2 c, vec2 B) { return texelFetch(dt, clamp(ivec2((vec2(c) + 0.5) * B), ivec2(0), ivec2(u.fz.xy) - 1), 0).r; }\n" \
+    "vec3 ccell(ivec2 c, vec2 B) { return texture(ct, clamp((vec2(c) + 0.5) * B, vec2(0.5), u.fz.xy - 0.5) * u.fz.zw).rgb; }\n" \
+    "float kcell(ivec2 c, vec2 B, float d) { return fade_k(out_pos((vec2(c) + 0.5) * B), d, is_geo(d)); }\n" \
+    /* the depths of the cells i and i + 1 along s from M, and of their neighbours across the outline (n): m n m n */ \
+    "vec4 pairs(ivec2 M, ivec2 n, ivec2 s, int i, vec2 B) {\n" \
+    "  if (B.x * B.y > 1.5) return vec4(dcell(M + s * i, B), dcell(M + s * i + n, B), dcell(M + s * (i + 1), B), dcell(M + s * (i + 1) + n, B));\n" \
+    "  vec2 c = vec2(M) + 0.5 + vec2(n) * 0.5 + vec2(s) * (float(i) + 0.5);\n" \
+    "  vec4 g = textureGather(dt, clamp(c, vec2(1.0), u.fz.xy - 1.0) / vec2(textureSize(dt, 0)));\n" \
+    "  vec2 a = g.wz, b = n.x == 0 ? g.xy : g.zy;\n" \
+    "  if (n.x != 0) a = g.wx;\n" \
+    "  if (n.x + n.y < 0) { vec2 t = a; a = b; b = t; }\n" \
+    "  if (s.x + s.y < 0) a = a.yx, b = b.yx;\n" \
+    "  return vec4(a.x, b.x, a.y, b.y);\n" \
+    "}\n" \
+    /* cells from M along s to where the outline steps (1e3: not within the search); ty 1: M's own side ends there, -1: the other's */ \
+    "float walk(ivec2 M, ivec2 n, ivec2 s, float m0, float n0, vec2 B, out float ty) {\n" \
+    "  float sg = sign(m0 - n0), gap = 0.5 * abs(m0 - n0);\n" \
+    "  vec2 pv = vec2(m0, n0);\n" \
+    "  int S = B.x * B.y > 1.5 ? 8 : 16;\n" \
+    "  ty = 0.0;\n" \
+    "  for (int i = 1; i < S; i += 2) {\n" \
+    "    vec4 v = pairs(M, n, s, i, B);\n" \
+    "    for (int j = 0; j < 2; j++) {\n" \
+    "      vec2 e = j == 0 ? v.xy : v.zw;\n" \
+    "      if ((e.x - e.y) * sg < gap) {\n" \
+    "        ty = abs(e.x - pv.y) < abs(e.x - pv.x) ? 1.0 : abs(e.y - pv.x) < abs(e.y - pv.y) ? -1.0 : 0.0;\n" \
+    "        return float(i + j - 1);\n" \
+    "      }\n" \
+    "      pv = e;\n" \
+    "    }\n" \
+    "  }\n" \
+    "  return 1e3;\n" \
+    "}\n" \
+    /* where the line crosses M's cell at fr (0..1 in it), from its inner side (0) to the one toward n (1); L: the run's length */ \
+    "float line_at(ivec2 M, ivec2 n, vec2 fr, float m0, float n0, bool one, vec2 B, out float L) {\n" \
+    "  ivec2 s = ivec2(abs(n.y), abs(n.x));\n" \
+    "  float ft = n.x == 0 ? fr.x : fr.y, S = B.x * B.y > 1.5 ? 8.0 : 16.0, t1, t2;\n" \
+    "  float d1 = walk(M, n, -s, m0, n0, B, t1) + ft, d2 = walk(M, n, s, m0, n0, B, t2) + 1.0 - ft;\n" \
+    "  d1 = min(d1, S), d2 = min(d2, S), L = d1 + d2;\n" \
+    "  bool a1 = t1 > 0.5, a2 = t2 > 0.5;\n" \
+    "  if (one) return a1 && a2 ? 2.0 * min(d1, d2) / max(L, 2.0) : a1 ? d1 / L : a2 ? d2 / L : 1.0;\n" \
+    "  if (a1 && a2) return 0.5 + min(d1, d2) / max(L, 2.0);\n" \
+    "  if (a1) return 0.5 + d1 / L;\n" \
+    "  if (a2) return 0.5 + d2 / L;\n" \
+    "  bool b1 = t1 < -0.5, b2 = t2 < -0.5;\n" \
+    "  return b1 && b2 ? 1.5 - min(d1, d2) / L : b1 ? 1.5 - d1 / L : b2 ? 1.5 - d2 / L : 1.0;\n" \
+    "}\n" \
+    /* the treated pixel at p, r: a cell's share of the image drawn (cells per pixel); outside outlines exactly fade_px */ \
+    "vec3 fade_aa(vec2 p, vec2 B, vec2 r, out float k) {\n" \
+    "  vec2 q = qmap(p);\n" \
+    "  vec3 s = texture(ct, q * u.cc.xy).rgb;\n" \
+    "  k = 0.0;\n" \
+    "  bool blk = max(s.r, max(s.g, s.b)) <= 0.0, one = u.ea.x < 1.5;\n" \
+    "  if (blk && one) return s;\n" \
+    "  vec2 g = q * u.fz.xy / B, fr = fract(g);\n" \
+    "  ivec2 M = ivec2(floor(g));\n" \
+    "  float d, dl, dt_, dr, db;\n" \
+    "  if (B.x * B.y > 1.5) d = dcell(M, B), dl = dcell(M + ivec2(-1, 0), B), dr = dcell(M + ivec2(1, 0), B), dt_ = dcell(M + ivec2(0, -1), B), db = dcell(M + ivec2(0, 1), B);\n" \
+    "  if (B.x * B.y > 1.5) dl = is_geo(dl) ? dl : d, dr = is_geo(dr) ? dr : d, dt_ = is_geo(dt_) ? dt_ : d, db = is_geo(db) ? db : d;\n"  /* (fade_low has the void's outline) */ \
+    "  else {\n" \
+    "    vec2 iz = 1.0 / vec2(textureSize(dt, 0)), c = clamp(vec2(M), vec2(1.0), u.fz.xy - 2.0);\n" \
+    "    vec4 a = textureGather(dt, c * iz), b = textureGather(dt, (c + 1.0) * iz);\n" \
+    "    d = a.y, dl = a.x, dt_ = a.z, dr = b.z, db = b.x;\n" \
+    "  }\n" \
+    "  if (!blk) { float d0 = dsample(q); k = fade_k(p, d0, is_geo(d0)); }\n" \
+    /* (a jump of 2% of the distance: the second difference against 1 / distance itself, all in the depth's own units) */ \
+    "  float mn = min(d, min(min(dl, dr), min(dt_, db)));\n" \
+    "  float w = (mn - u.zt.z) / u.zt.w;\n" \
+    "  w = u.fl.x > 0.5 ? 0.5 * abs(w * 2.0 - 1.0 + u.zt.x) : abs(w + u.zt.x);\n" \
+    "  float thr = 0.02 * w * abs(u.zt.w);\n" \
+    "  float hx = abs(dl + dr - 2.0 * d), hy = abs(dt_ + db - 2.0 * d);\n" \
+    "  if (max(hx, hy) <= thr) return s * k;\n" \
+    "  if (u.ea.y > 0.5) {\n"  /* (anti-aliased colour: a void pixel holds a share of its neighbour, so it takes its factor) */ \
+    "    if (is_geo(d)) return s * k;\n" \
+    "    ivec2 o = dl == mn ? ivec2(-1, 0) : dr == mn ? ivec2(1, 0) : dt_ == mn ? ivec2(0, -1) : ivec2(0, 1);\n" \
+    "    k = kcell(M + o, B, mn);\n" \
+    "    return s * k;\n" \
+    "  }\n" \
+    "  ivec2 nx = abs(dl - d) >= abs(dr - d) ? ivec2(-1, 0) : ivec2(1, 0), ny = abs(dt_ - d) >= abs(db - d) ? ivec2(0, -1) : ivec2(0, 1);\n" \
+    "  float ex = nx.x < 0 ? dl : dr, ey = ny.y < 0 ? dt_ : db;\n" \
+    "  vec3 cm = ccell(M, B);\n" \
+    "  if (one && max(cm.r, max(cm.g, cm.b)) <= 0.0) { k = 0.0; return vec3(0.0); }\n"  /* (stretched: only the filter's share of a neighbour) */ \
+    "  float h = 1.0, L = -1.0;\n" \
+    "  ivec2 n = nx;\n" \
+    "  vec3 cn = vec3(0.0);\n" \
+    "  if (hx > thr) {\n" \
+    "    cn = ccell(M + nx, B);\n" \
+    "    h = line_at(M, nx, fr, d, ex, one && max(cn.r, max(cn.g, cn.b)) <= 0.0, B, L);\n" \
+    "  }\n" \
+    "  if (hy > thr) {\n"  /* (a step's corner jumps both ways: the longer run is the outline) */ \
+    "    float L2;\n" \
+    "    vec3 c2 = ccell(M + ny, B);\n" \
+    "    float h2 = line_at(M, ny, fr, d, ey, one && max(c2.r, max(c2.g, c2.b)) <= 0.0, B, L2);\n" \
+    "    if (L2 > L) h = h2, L = L2, n = ny, cn = c2;\n" \
+    "  }\n" \
+    "  float dn = n.x != 0 ? ex : ey, km = kcell(M, B, d), kn = max(cn.r, max(cn.g, cn.b)) <= 0.0 ? 0.0 : kcell(M + n, B, dn);\n" \
+    "  if (u.ea.x < 1.5 && min(km, kn) > 0.996) return s * k;\n"  /* (1: both sides fully lit, not the fade's outline) */ \
+    "  float f = n.x != 0 ? (n.x > 0 ? fr.x : 1.0 - fr.x) : (n.y > 0 ? fr.y : 1.0 - fr.y);\n" \
+    "  float cov = clamp((h - f) / (n.x != 0 ? r.x : r.y) + 0.5, 0.0, 1.0);\n" \
+    "  k = mix(kn, km, cov);\n" \
+    "  cm *= km, cn *= kn;\n" \
+    "  return sqrt(mix(cn * cn, cm * cm, cov));\n"  /* (the shares are of light: blended with the gamma taken off) */ \
+    "}\n" \
+    /* a block of the foveated rings (B pixels, shaded once): the depth is there for every pixel, so the void's outline is */ \
+    /* the share of the block's pixels with geometry, not one sample of it; a block sampled in the void takes its colour from beside it */ \
+    "vec3 fade_low(ivec2 M, vec2 B, out float k) {\n" \
+    "  ivec2 b = ivec2(B);\n" \
+    "  vec2 p = out_pos((vec2(M) + 0.5) * B), iz = 1.0 / vec2(textureSize(dt, 0));\n" \
+    "  float n = 0.0, dm = 1.0;\n" \
+    "  if (b.x > 1 && b.y > 1) {\n" \
+    "    for (int y = 1; y < b.y; y += 2) for (int x = 1; x < b.x; x += 2) {\n" \
+    "      vec4 g = textureGather(dt, clamp(vec2(M * b + ivec2(x, y)), vec2(1.0), u.fz.xy - 1.0) * iz);\n" \
+    "      n += dot(vec4(lessThan(g, vec4(0.9999))), vec4(1.0));\n" \
+    "      dm = min(dm, min(min(g.x, g.y), min(g.z, g.w)));\n" \
+    "    }\n" \
+    "  } else for (int y = 0; y < b.y; y++) for (int x = 0; x < b.x; x++) {\n" \
+    "    float d = texelFetch(dt, min(M * b + ivec2(x, y), ivec2(u.fz.xy) - 1), 0).r;\n" \
+    "    n += is_geo(d) ? 1.0 : 0.0, dm = min(dm, d);\n" \
+    "  }\n" \
+    "  float cov = n / (B.x * B.y);\n" \
+    "  if (cov <= 0.0) return fade_px(p, k);\n" \
+    "  if (cov >= 1.0) return fade_aa(p, B, vec2(1.0), k);\n" \
+    "  vec3 c = ccell(M, B);\n" \
+    "  if (max(c.r, max(c.g, c.b)) <= 0.0) {\n" \
+    "    float w = 0.0;\n" \
+    "    for (int i = 0; i < 4; i++) {\n" \
+    "      vec3 e = ccell(M + (i == 0 ? ivec2(-1, 0) : i == 1 ? ivec2(1, 0) : i == 2 ? ivec2(0, -1) : ivec2(0, 1)), B);\n" \
+    "      if (max(e.r, max(e.g, e.b)) > 0.0) c += e, w += 1.0;\n" \
+    "    }\n" \
+    "    c /= max(w, 1.0);\n" \
+    "  }\n" \
+    "  k = fade_k(p, dm, true) * sqrt(cov);\n" \
+    "  return c * k;\n" \
+    "}\n"
+
 // (fade, foveated) the treated colour (rgb) and fade factor (a) at the centre of each block of 2^fw.y x 2^fw.z pixels
 // (one texel per block): the main pass reads it bilinearly where the foveated passes shaded such blocks
 static const char *low_fs =
     PRELUDE
     FADE_FUNCS
+    FADE_AA_FUNCS
     "void main() {\n"
     "  vec2 b = vec2(float(1 << int(u.fw.y)), float(1 << int(u.fw.z)));\n"
     "  float k;\n"
-    "  vec3 c = fade_px(out_pos(gl_FragCoord.xy * b), k);\n"
+    "  vec3 c = u.ea.x > 0.5 ? fade_low(ivec2(gl_FragCoord.xy), b, k) : fade_px(out_pos(gl_FragCoord.xy * b), k);\n"
     "  o = vec4(c, k);\n"
     "}\n";
 
@@ -354,21 +506,30 @@ static const char *main_fs =
     PRELUDE
     "float ign(vec2 p, float s) { return fract(52.9829189 * fract(dot(p + 5.588238 * s, vec2(0.06711056, 0.00583715)))); }\n"
     FADE_FUNCS
+    FADE_AA_FUNCS
     "void main() {\n"
     // fade, no debug view: where the foveated passes shaded blocks of pixels once, the treated colour is interpolated
     // between the block centres, so neither the blocks nor the stairs they leave at a silhouette show
-    "  if (u.fl.z > 3.5 && u.mi.z < 0.5) {\n"
+    "  if (u.fl.z > 3.5 && (u.mi.z < 0.5 || u.mi.z > 11.5)) {\n"
     "    vec2 p = gl_FragCoord.xy / u.sz.xy, q = qmap(p);\n"
     "    vec2 sp = q * u.fz.xy;\n"
     "    ivec2 lr = u.va.x > 0.5 ? vrs_rate(sp) : ivec2(0);\n"
     "    float k;\n"
     "    vec3 c;\n"
-    "    if (lr.x + lr.y == 0) c = fade_px(p, k);\n"
+    "    if (lr.x + lr.y == 0) c = u.ea.x > 0.5 ? fade_aa(p, vec2(1.0), u.fz.xy / u.sz.xy, k) : fade_px(p, k);\n"
     "    else {\n"  // (the block-centre image of this rate, bilinear: mk the outer ring's, tn the middle ring's)
     "      bool mid = lr == ivec2(u.vb.zw);\n"
     "      vec2 b = vec2(float(1 << lr.x), float(1 << lr.y));\n"
     "      vec4 v = mid ? texture(tn, sp / b / u.ls.xy) : texture(mk, sp / b / u.ls.zw);\n"
     "      c = v.rgb, k = v.a;\n"
+    "    }\n"
+    // (debug 12: what blending the outlines changed at full rate, x 8, over a dark copy; 13: white where it changed a pixel at all)
+    "    if (u.mi.z > 11.5) {\n"
+    "      float k0;\n"
+    "      vec3 c0 = fade_px(p, k0);\n"
+    "      if (lr.x + lr.y != 0) c = c0;\n"
+    "      o = vec4(u.mi.z > 12.5 ? vec3(any(notEqual(c, c0)) ? 1.0 : 0.0) : abs(c - c0) * 8.0 + 0.1 * c0, 1.0);\n"
+    "      return;\n"
     "    }\n"
     // (dither: triangular, one 8-bit step, fixed to the pixel so it cannot crawl under head motion; only where darkened
     // and not black, so the void stays exactly black)
@@ -617,7 +778,7 @@ static void begin(VkCommandBuffer cb, VkImageView view, VkImageLayout layout, ui
     }
 }
 
-typedef struct { float proj[4], zt[4], fl[4], up[4], cc[4], sz[4], fog[4], top[4], bot[4], mi[4], vr[3][4], rq[2][4], rc[4], rb[4], sky[4], fd[4], fw[4], pf[4], va[4], vc[4], vb[4], vd[4], dq[2][4], dk[4], ls[4], fz[4]; } UBlock;
+typedef struct { float proj[4], zt[4], fl[4], up[4], cc[4], sz[4], fog[4], top[4], bot[4], mi[4], vr[3][4], rq[2][4], rc[4], rb[4], sky[4], fd[4], fw[4], pf[4], va[4], vc[4], vb[4], vd[4], dq[2][4], dk[4], ls[4], fz[4], ea[4]; } UBlock;
 
 static VkDescriptorSet make_set(const UBlock *ub, VkImageView depth, VkImageView color, VkImageView mask, VkImageView tint) {
     VkSpan s = vk_transient_copy(ub, sizeof *ub, 256);
@@ -683,8 +844,12 @@ static void ts_resolve(void) {
         ts_tail++;
     }
     double now = plat_now_ns() / 1e9;
+    static int ab = -1;
+    int ab1 = cfg.aa_ab ? (int)((long)(plat_now_ns() / 2000000000ll) & 1) : 0, ab0 = ab < 0 ? ab1 : ab;
+    ab = ab1;
     if (ts_t0 == 0) ts_t0 = now;
-    if (now - ts_t0 >= 2.0 && ts_n[0] + ts_n[1]) {
+    if ((cfg.aa_ab ? ab1 != ab0 : now - ts_t0 >= 2.0) && ts_n[0] + ts_n[1]) {
+        if (cfg.aa_ab) LOG("[edge] outlines %s:\n", ab0 ? "not blended" : "blended");
         LOG("[edge] GPU per eye: %.3f ms (eye 0), %.3f ms (eye 1) over %d / %d frames\n", ts_n[0] ? ts_sum[0] / ts_n[0] : -1.0,
             ts_n[1] ? ts_sum[1] / ts_n[1] : -1.0, ts_n[0], ts_n[1]);
         ts_sum[0] = ts_sum[1] = 0, ts_n[0] = ts_n[1] = 0, ts_t0 = now;
@@ -704,10 +869,10 @@ static struct {
 
 // (exec.c vk_stereo_eyes, before edge_eye) the eye's colour as anti-aliased / upscaled (LARECOMP_VR_AA, _UPSCALE): read
 // in place of the eye output, with its own filled part; VK_NULL_HANDLE: the eye output
-static struct { VkImageView v; float fx, fy; } g_cover[2];
-void edge_color_override(int eye, VkImageView view, float fx, float fy) {
+static struct { VkImageView v; float fx, fy; bool aa; } g_cover[2];
+void edge_color_override(int eye, VkImageView view, float fx, float fy, bool aa) {
     if (eye < 0 || eye > 1) return;
-    g_cover[eye].v = view, g_cover[eye].fx = fx, g_cover[eye].fy = fy;
+    g_cover[eye].v = view, g_cover[eye].fx = fx, g_cover[eye].fy = fy, g_cover[eye].aa = view && aa;
 }
 
 void stereo_eye_post(const StereoEyePost *e) {
@@ -961,6 +1126,11 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
     u.pf[2] = stereo_eye_gain();
     // (foveated) a pixel of the foveated passes from the output position: q * fz.xy; a block centre there read at * fz.zw
     u.fz[0] = in->color_px[0], u.fz[1] = in->color_px[1], u.fz[2] = in->color_crop[0] / u.fz[0], u.fz[3] = in->color_crop[1] / u.fz[1];
+    // (fade) the outlines blended: only with the scene's own depth, one depth texel to a pixel of the eye output
+    if (mode == EDGE_FADE && fabsf(in->depth_crop[0] * noted[eye].depth->width - u.fz[0]) < 1.0f &&
+        fabsf(in->depth_crop[1] * noted[eye].depth->height - u.fz[1]) < 1.0f)
+        u.ea[0] = cfg.aa_ab && ((long)(plat_now_ns() / 2000000000ll) & 1) ? 0.0f : cfg.aa >= 0 ? (float)cfg.aa : g_gpu_integrated ? 1.0f : 2.0f;
+    u.ea[1] = g_cover[eye].aa;
     if (noted[eye].vrs && !(cfg.smooth_off)) {  // (the foveated passes' shading: edge.c colour())
         const FovShade *sh = &noted[eye].sh;
         u.va[0] = 1, u.va[1] = (float)sh->nfoci, u.va[2] = sh->r0, u.va[3] = sh->r1;

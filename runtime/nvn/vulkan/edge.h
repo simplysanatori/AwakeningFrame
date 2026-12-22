@@ -40,8 +40,8 @@ bool edge_passthrough_wanted(void);
 // failure (logged once): the caller draws the eye as before and nothing was recorded.
 bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uint32_t w, uint32_t h);
 // (exec.c, before edge_eye) the eye's colour to read in place of its output, with its own filled part (the eyes'
-// anti-aliasing / upscale, LARECOMP_VR_AA / LARECOMP_VR_UPSCALE); VK_NULL_HANDLE: the eye output itself
-void edge_color_override(int eye, VkImageView view, float fx, float fy);
+// anti-aliasing / upscale, LARECOMP_VR_AA / LARECOMP_VR_UPSCALE); VK_NULL_HANDLE: the eye output itself. aa: anti-aliased
+void edge_color_override(int eye, VkImageView view, float fx, float fy, bool aa);
 // (exec.c, render thread: the draws the eyes cannot see, docs/af/EDGE.md "What the fade leaves to draw") the round fade
 // of the latest eye-0 pass in the overworld: its centre's offset from the table's centre (world x, z) and the radius past
 // which it is black (units). false: no such pass in the last quarter second (Table Edge not Fade, not the overworld), or

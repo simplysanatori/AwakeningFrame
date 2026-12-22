@@ -11175,7 +11175,7 @@ static int stereo_eyes(VkCommandBuffer cb, bool (*eye_target)(int, VkImage *, Vk
         bool post = vr_eye_post(cb, b, ly, ext.width, ext.height, fx, fy, &src, &sfx, &sfy);
         bool up = post && (sfx != fx || sfy != fy);  // (upscaled into the XR image's size: the whole of it)
         filled[eye][0] = up ? ext.width : (uint32_t)lroundf(b->width * fx), filled[eye][1] = up ? ext.height : (uint32_t)lroundf(b->height * fy);
-        edge_color_override(eye, post ? src : VK_NULL_HANDLE, sfx, sfy);
+        edge_color_override(eye, post ? src : VK_NULL_HANDLE, sfx, sfy, vr_aa > 0);
         if (edge_eye(cb, eye, view, fmt, ext.width, ext.height)) { drawn |= 1 << eye; continue; }  // (the edge pass instead of the present draw)
         VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view,
                                         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
