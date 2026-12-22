@@ -14,7 +14,7 @@ REF=${REF:-refs/heads/steam-frame}
 ROMFS=${ROMFS:-extracted/romfs}
 DATA=${LARECOMP_DATA:-$HOME/.local/share/lasrecomp}
 B=build/mvshader
-CC=${CC:-cc}
+CC=${CC:-clang}  # (the runtime's headers use clang's builtins)
 mkdir -p "$B/ref" "$B/inc"
 rm -rf "$B/fail" && mkdir -p "$B/fail"
 for f in translate.c shader.h; do git show "$REF:runtime/nvn/maxwell/$f" > "$B/ref/$f.new"; cmp -s "$B/ref/$f.new" "$B/ref/$f" || mv "$B/ref/$f.new" "$B/ref/$f"; rm -f "$B/ref/$f.new"; done
