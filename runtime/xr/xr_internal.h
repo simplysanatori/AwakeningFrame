@@ -63,6 +63,7 @@ typedef struct {
 } XrChain;
 
 #define XR_LEADS 8
+#define XR_LEADS_LONG 256  // (while in-betweens are made: each set and each in-between counts, so about two seconds)
 #define XR_LEAD_NONE (-1000)
 #define XR_RESHOW_MAX 3     // re-shown refreshes a set carries images for (four refreshes a frame: the 30 FPS hold at 120 Hz)
 
@@ -96,6 +97,7 @@ typedef struct {
     bool rs_has[XR_RESHOW_MAX][2];    // acquired ([k][0] only when both eyes are layers of one image)
     bool rs_rel[XR_RESHOW_MAX];       // (XR thread) released: its submission is done, a layer may name it
     uint64_t rs_seq[XR_RESHOW_MAX];   // the submission drawing it
+    int64_t rs_wait[XR_RESHOW_MAX];   // (xr_ib_views) how much later than its time wait_ns made the in-between start
     uint64_t reads;                   // the last of those (they read its eye images): its own are released only once
                                       // the driver has it too (rec_submitted), so every read was submitted before
     uint32_t rs_img[XR_RESHOW_MAX][2];
@@ -175,6 +177,7 @@ typedef struct {
     _Atomic int lead;
     int8_t leads[XR_LEADS];
     int lead_n;
+    bool lead_long;
     _Atomic int grid;              // (LARECOMP_XR_INBETWEEN) sets on the display's grid as with those modes (xr_set_grid)
     _Atomic uint64_t rs_fell;      // refreshes whose own drawn image was not finished in time (end_frame; xr_ib_fell)
     // (LARECOMP_XR_INBETWEEN) the set submitted last, which the render thread draws in-between images for after it went to
@@ -191,6 +194,8 @@ typedef struct {
         bool has[XR_RESHOW_MAX][2];
         uint32_t img[XR_RESHOW_MAX][2];
         XrView views[XR_RESHOW_MAX][2];
+        uint64_t wait_ns;
+        int64_t late[XR_RESHOW_MAX];  // (XrSet.rs_wait)
     } ib;
     uint64_t set_serial;
     // (LARECOMP_XR_BFI) a lit refresh's display time: the lit ones are a whole number of pairs of periods from it, and a

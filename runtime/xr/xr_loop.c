@@ -198,7 +198,7 @@ void xr_set_submit(uint64_t seq) {
     memset(&g_xr.ib, 0, sizeof g_xr.ib);
     g_xr.ib.serial = s->serial, g_xr.ib.pair = s->pair, g_xr.ib.grid0 = s->grid0, g_xr.ib.period = s->period;
     g_xr.ib.latch_ns = s->latch_ns, g_xr.ib.space = s->space, g_xr.ib.own_hidden = s->own_hidden;
-    g_xr.ib.refreshes = s->refreshes;
+    g_xr.ib.refreshes = s->refreshes, g_xr.ib.wait_ns = s->wait_ns;
     pthread_mutex_lock(&g_xr.mu);
     if (s->exec_eyes && s->rid[0] != s->rid[1]) st.eye_split++;
     g_xr.pending = *s;
@@ -216,21 +216,40 @@ static int64_t periods(int64_t d, int64_t per) { return d >= 0 ? (d + per / 2) /
 // is after the set's first, so it needs the same lead as the set; with only the set's, a set finished early (a light
 // frame, or Black Frame Insertion's lead less the waits) brings the lead down a refresh and every in-between is
 // finished after its refresh, none shown
-static void lead_note(const XrSet *s, XrTime pdt, bool own) {
+static void lead_note(const XrSet *s, XrTime pdt, bool own, int64_t waited) {
     int64_t per = atomic_load(&g_xr.grid_period);
     if (!s->vref || per <= 0) return;
-    // (LARECOMP_XR_BFI, armed: less the time its present waited for the set before, held for its own refresh. Without
-    // that, a phase a refresh later than the sets need holds every set, the next present waits for it, and its own lead
-    // grows to match: the extra refresh never goes, and in a heavy scene the waits grow until the pacer holds 30)
+    // (LARECOMP_XR_BFI armed, or in-betweens made: less `waited`, the time its present, or the in-between behind it,
+    // waited for the set before, held for its own refresh. Without that, a lead a refresh longer than the sets need holds
+    // every set, the next present waits for it, and its own lead grows to match: the extra refreshes never go - one hitch
+    // left the in-between frames 30 ms further from the display than off, Mabe at 30 FPS on the desktop - and in a heavy
+    // scene the waits grow until the pacer holds 30)
     static int down = -1;
     if (down < 0) down = getenv("LARECOMP_XR_BFI_PHASE_DOWN") ? atoi(getenv("LARECOMP_XR_BFI_PHASE_DOWN")) : 32;
     bool bfi = xr_bfi_armed();
-    int64_t m = periods(pdt - s->vref - (bfi && own ? (int64_t)s->wait_ns : 0), per);
+    int64_t m = periods(pdt - s->vref - (atomic_load(&g_xr.grid) > 0 || (bfi && own) ? waited : 0), per);
     if (m < -4 || m > 12) return;  // (a hitch or a load, not the pipeline)
     g_xr.leads[g_xr.lead_n++ % XR_LEADS] = (int8_t)m;
     if (g_xr.lead_n < XR_LEADS / 2) return;
     int n = g_xr.lead_n < XR_LEADS ? g_xr.lead_n : XR_LEADS, lead = g_xr.leads[0];
     for (int i = 1; i < n; i++) if (g_xr.leads[i] > lead) lead = g_xr.leads[i];
+    // (in-betweens made) each change of the lead is a change of how far ahead the images are predicted, seen as one
+    // doubled image, and where a set in fifty needs a refresh more than the rest the latest of 8 went up and down with
+    // each of them (Mabe at 90 Hz). So the latest of the last XR_LEADS_LONG here, two seconds at 60 FPS, a hitch's left
+    // out: more than one over their median, and at most a sixteenth of them
+    if (atomic_load(&g_xr.grid) > 0 && !bfi) {
+        static int8_t v[XR_LEADS_LONG];
+        static int vn;
+        static uint16_t cnt[17];  // (m -4 .. 12)
+        if (!g_xr.lead_long) memset(cnt, 0, sizeof cnt), vn = 0, g_xr.lead_long = true;
+        int8_t *e = &v[vn++ % XR_LEADS_LONG];
+        if (vn > XR_LEADS_LONG) cnt[*e + 4]--;
+        *e = (int8_t)m, cnt[m + 4]++;
+        int have = vn < XR_LEADS_LONG ? vn : XR_LEADS_LONG, med = 0;
+        for (int sum = cnt[0]; 2 * sum < have && med < 16; ) sum += cnt[++med];
+        lead = med - 4;
+        for (int i = med + 1; i < 17; i++) if (cnt[i] >= (i == med + 1 ? 1 : have / 16 + 2)) lead = i - 4;
+    } else g_xr.lead_long = false;
     int old = atomic_exchange(&g_xr.lead, lead);
     // (LARECOMP_XR_BFI) the predictions are moved later onto the lit refreshes' phase (predict_time). The phase is first
     // taken from the lead. A lead grown onto the other phase moves it one refresh later at once (one gap of three
@@ -259,7 +278,7 @@ static void reshow_release(XrSet *s, uint64_t done, XrTime pdt, bool all) {
         if (s->rs_ok[k] && pdt && s->grid0 && s->period > 0 && !all) {  // (how early: refreshes before the one it is for)
             int64_t d = s->grid0 + (k + 1) * s->period - pdt, m = d >= 0 ? (d + s->period / 2) / s->period : -((-d + s->period / 2) / s->period);
             st.rs_ahead[m >= 2 ? 0 : m == 1 ? 1 : m == 0 ? 2 : 3]++;
-            if (atomic_load(&g_xr.grid) > 0 && !s->own_hidden) lead_note(s, pdt - (k + 1) * s->period, false);
+            if (atomic_load(&g_xr.grid) > 0 && !s->own_hidden) lead_note(s, pdt - (k + 1) * s->period, false, s->rs_wait[k]);
         }
     }
 }
@@ -291,7 +310,7 @@ void xr_release_completed(XrTime pdt) {
         uint64_t need = joint && g_xr.pending.reads > g_xr.pending.seq ? g_xr.pending.reads : g_xr.pending.seq;
         if (done >= need && rec_submitted() >= g_xr.pending.reads) {
             XrSet *p = &g_xr.pending;
-            if (pdt && !p->ready) p->ready = pdt, lead_note(p, pdt, true);
+            if (pdt && !p->ready) p->ready = pdt, lead_note(p, pdt, true, (int64_t)p->wait_ns);
             // (LARECOMP_XR_BFI: up to 8 refreshes, so a lead grown by a hitch does not let a set replace the one shown
             // before that one's lit refresh: it would never be lit. A set whose own images are never shown, xr_set_grid 2:
             // held for the refresh after grid0)

@@ -395,6 +395,12 @@ and each set gets that many (`xr_refreshes_of`): at 90 Hz one in-between, then n
 its own images there and costs nothing more, so `1` draws one image a refresh at every rate, and the time a frame has is
 counted with the average (1.5 refreshes at 90 Hz).
 
+How far ahead the views are located is the lead: the refresh the sets are finished for, counted from their vsync
+(xr_loop.c `lead_note`). While in-betweens are made it is the latest one the sets and in-betweens of the last two
+seconds or so needed, hitches left out, because each change of it is itself one doubled image. The time a present waited
+for the set before it is taken off: a set held for its refresh makes the next present wait, and with that wait counted
+one hitch left the lead three refreshes too long for good.
+
 Executions of the eye passes per game frame at 120 Hz: `1` two (the set and one in-between), `2` three (the set, never shown, and
 two). On is `1`: on the desktop at the house (xrmock, the owner's recorded head track, the double image measured from
 the pixels of consecutive refreshes, `tools/xrmock/reproj-report.py`) the double image is 0.74 deg rms off, 0.29 with

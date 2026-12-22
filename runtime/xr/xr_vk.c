@@ -534,6 +534,8 @@ bool xr_ib_views(int k, XrEyeView out[2], uint64_t *id) {
     XrView *v = g_xr.ib.views[k - 1];
     XrTime t = g_xr.ib.grid0 + k * g_xr.ib.period;
     if (!xr_locate_in(t, g_xr.ib.space, v)) return false;
+    int64_t late = (int64_t)(plat_now_ns() - g_xr.ib.latch_ns) - k * g_xr.ib.period, w = (int64_t)g_xr.ib.wait_ns;
+    g_xr.ib.late[k - 1] = late < 0 ? 0 : late < w ? late : w;
     uint64_t n = ++g_xr.latch_next;  // (a latch of its own: foveation's gaze for it, xr_latch_gaze)
     XrLatch *l = &g_xr.latch[n % XR_LATCHES];
     pthread_mutex_lock(&g_xr.mu);
@@ -565,7 +567,7 @@ bool xr_ib_ready(int k, uint64_t seq, uint32_t w, uint32_t h) {
              : g_xr.shown_any && g_xr.shown.serial == g_xr.ib.serial ? &g_xr.shown : NULL;
     if (s && both && !s->rs_has[i][0] && !s->rs_has[i][1]) {
         for (int e = 0; e < 2; e++) s->rs_has[i][e] = true, s->rs_img[i][e] = g_xr.ib.img[i][e], s->rs_views[i][e] = g_xr.ib.views[i][e];
-        s->rs_ok[i] = true, s->rs_rel[i] = false, s->rs_seq[i] = seq, s->rs_w[i] = w, s->rs_h[i] = h;
+        s->rs_ok[i] = true, s->rs_rel[i] = false, s->rs_seq[i] = seq, s->rs_wait[i] = g_xr.ib.late[i], s->rs_w[i] = w, s->rs_h[i] = h;
         s->rs_n = s->rs_n > k ? s->rs_n : k;
         put = true;
     }
