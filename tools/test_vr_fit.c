@@ -137,6 +137,29 @@ int main(void) {
     for (o = k = 0; o < VR_IB_OVER;) o = vr_ib_over(o, 1.02), k++;
     check(k == 4 && vr_ib_over(3, 0.99) == 0, "a little over: after two, and one half second that fits starts it over");
 
+    // how narrow the eyes may get to keep them: Surroundings Low as measured on the Frame at 1400 px, one in-between 0.82 of a frame
+    #define LEAST(G, r, p, low, room) vr_ib_least(G, (r) * (G), p, img, 1.5, PER, 1, 1.5, 1400, low, room)
+    check(LEAST(9.5, 0.82, 1400, 1152, 0.97) == 1400, "they fit at the usual width: it stays");
+    check(LEAST(11.66, 0.82, 1400, 1152, 0.97) == 0, "Low with every pass: they fit at no width");
+    double w1 = LEAST(10.8, 0.82, 1400, 1152, 0.97), g1 = vr_width_ms(10.8, 1400, w1);
+    const VrIbCost c1 = {g1, 0.82 * g1};
+    printf("     10.8 ms at 1400 px: %.0f px, %.2f of the time\n", w1, vr_ib_gpu_share(&c1, 1.5, PER, 1, 1.5));
+    check(w1 >= 1152 && w1 < 1400 && vr_ib_gpu_share(&c1, 1.5, PER, 1, 1.5) <= 1, "a little lighter: narrower eyes keep them");
+    check(LEAST(g1, 0.82, w1, 1152, 0.97) == w1 || LEAST(g1, 0.82, w1, 1152, 0.97) == w1 + VR_WIDTH_STEP, "measured again at that width: the same");
+    check(LEAST(10.4, 0.82, 1400, 1152, 0.94) <= LEAST(10.4, 0.82, 1400, 1152, 0.97), "to come back with: a little more room");
+    check(LEAST(10.8, 0.82, 1400, 1400, 0.97) == 1400, "held at 1400 (LARECOMP_XR_INBETWEEN_LEAST=1400): the usual width, whether they fit or not");
+    VrIbLeast l = {0};
+    check(vr_ib_least_next(&l, 10, 1400, 1400) == 1400 && vr_ib_least_next(&l, 10.5, 1248, 1400) == 1248, "down at once");
+    check(vr_ib_least_next(&l, 11, 0, 1400) == 1248 && vr_ib_least_next(&l, 11.5, 1280, 1400) == 1248, "no width, or one step wider: as it was");
+    int ups = 0;
+    double was = 1248;
+    for (double x = 12; x < 72; x += 0.5) {  // (wider always proves too much)
+        double w2 = vr_ib_least_next(&l, x, was == 1248 ? 1344 : 1248, 1400);
+        ups += w2 > was, was = w2;
+    }
+    printf("     %d times wider in a minute where that is always too much\n", ups);
+    check(ups >= 1 && ups <= 5, "wider again after two seconds with room, then less and less often");
+
     // what they take of 60 and of 30 at 90 Hz: 30 has twice the time and two in-betweens a frame in place of a half
     const VrIbCost ten = {10, 8.5, 4, 2};
     check(fabs(vr_ib_gpu_share(&ten, 1.5, PER, 1, 1.5) * 16.6667 - 16.5) < 0.01 && fabs(vr_ib_gpu_share(&ten, 3, PER, 1, 1.5) * 33.3333 - 31.5) < 0.01 &&

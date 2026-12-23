@@ -56,6 +56,8 @@
 //   an in-between costs 0.85 of a frame, no heavier where it costs a whole one.
 //   Where the GPU's clock is known (the Steam Frame) vr_fit.h has its say: level loads left out, times at the top clock,
 //   eyes no narrower than IB_LEAST_WIDTH_FIT while they are made, a frame a little over given longer before they step aside.
+//   Where the GPU has no time for them at that width, the eyes go as narrow as it takes to keep them, LARECOMP_XR_INBETWEEN_LEAST
+//   pixels at the least (1152; 1400: they step aside there, as before); only for the GPU's time, not the render thread's.
 //   LARECOMP_XR_INBETWEEN_TEST_MS=<ms>[,<from>,<to>[,<share>]] (a test) adds ms to the game frame's measured GPU time and that
 //   share of it (1) to each in-between's (from game frame `from` to `to`, present counts; else always): to see it step aside and come back
 //   LARECOMP_XR_INBETWEEN_LOG=1: a [inbetween] line every 5 s with the counts and the times
@@ -118,7 +120,7 @@ double output_scale_vr_floor(double least);
 static struct {
     bool init;
     int mode;  // what on is: 1, or 2 (LARECOMP_XR_INBETWEEN=2)
-    double reserve_ms, test_ms, test_share, lead_ms;
+    double reserve_ms, test_ms, test_share, lead_ms, least;
     long test_from, test_to;
     bool old, hold30;  // (LARECOMP_XR_INBETWEEN_RULE=old, LARECOMP_XR_INBETWEEN_HOLD30=1)
     bool log, force;  // (force: LARECOMP_XR_INBETWEEN_TEST_FORCE=1, a desktop test: made wherever they are wanted, fit or not)
@@ -143,6 +145,8 @@ static void cfg_init(void) {
     cfg.hold30 = getenv("LARECOMP_XR_INBETWEEN_HOLD30") && atoi(getenv("LARECOMP_XR_INBETWEEN_HOLD30")) > 0;
     e = getenv("LARECOMP_XR_INBETWEEN_LEAD_MS");
     cfg.lead_ms = e ? atof(e) : 0;
+    e = getenv("LARECOMP_XR_INBETWEEN_LEAST");
+    cfg.least = cfg.old ? IB_LEAST_WIDTH_FIT : fmin(IB_LEAST_WIDTH_FIT, fmax(256, e ? atof(e) : 1152));
     cfg.log = getenv("LARECOMP_XR_INBETWEEN_LOG") != NULL;
     cfg.force = getenv("LARECOMP_XR_INBETWEEN_TEST_FORCE") && atoi(getenv("LARECOMP_XR_INBETWEEN_TEST_FORCE")) > 0;
     if (atomic_load(&g_want) > 0 || cfg.test_ms)
@@ -193,6 +197,7 @@ static struct {
     int fresh_n;
     bool held30;               // the game at 30 by a hold that can end
     VrHold hold;               // (LARECOMP_XR_INBETWEEN_HOLD30)
+    VrIbLeast least;           // (vr_fit.h) the narrowest eyes they are kept with now
     VrIbCost cost;             // the last window's (gpu 0: none since the setting)
     uint64_t steps;            // changes so far
     float sx, sy, ax, ay;      // the render scale the frame was drawn at (inbetween_frame_scale)
@@ -274,9 +279,16 @@ static double image_ms(double refr, double per, int mode) { return refr * (per -
 
 // The frame's cost as the rule counts it at `refr` refreshes a frame: G, ib, cpu, ib_cpu as measured, the GPU's with dynamic
 // resolution's part (it brings a frame over an image's share down to it, or as far as it may)
+static double least_at(double refr, double per, int mode, double G, double ib) {  // (0: they fit at none)
+    return vr_ib_least(G, ib, output_scale_vr_width(), 0.92 * image_ms(refr, per, mode), refr, per, mode, cfg.reserve_ms,
+                       output_scale_vr_floor(IB_LEAST_WIDTH_FIT), output_scale_vr_floor(cfg.least), S.ib.made ? VR_IB_ROOM : VR_IB_ROOM_BACK);
+}
 static VrIbCost cost_at(double refr, double per, int mode, bool fit, double G, double ib, double cpu, double ib_cpu) {
     double img = 0.92 * image_ms(refr, per, mode), at = G > img ? fmin(G, fmax(img, output_scale_vr_least(G, IB_LEAST_WIDTH))) : G;
-    if (fit) at = vr_ib_frame_ms(G, output_scale_vr_width(), img, output_scale_vr_floor(IB_LEAST_WIDTH_FIT));
+    if (fit) {
+        double w = least_at(refr, per, mode, G, ib);
+        at = vr_ib_frame_ms(G, output_scale_vr_width(), img, w > 0 ? w : output_scale_vr_floor(cfg.least));
+    }
     return (VrIbCost){at, ib * (G > 0 ? at / G : 1), cpu, ib_cpu};
 }
 
@@ -421,6 +433,13 @@ static void rule(void) {
                 over, gpu_f, nib * ib_gpu, cpu_f, ib_cpu, budget, refr);
         }
     }
+    if (!S.ib.made) S.least = (VrIbLeast){0};
+    if (fit && S.ib.made && cfg.least < IB_LEAST_WIDTH_FIT) {
+        double was = S.least.least, w = vr_ib_least_next(&S.least, t, least_at(refr, per, mode, gpu_f, ib_gpu), IB_LEAST_WIDTH_FIT);
+        if (was > 0 ? w != was : w < IB_LEAST_WIDTH_FIT)
+            LOG("[inbetween] the eyes at %.0f px or more to keep them (game frame GPU %.2f ms, one in-between %.2f ms at %.0f px)\n", w, gpu_f, ib_gpu,
+                output_scale_vr_width());
+    }
     if (fresh)
         LOG("[inbetween] decided afresh after %.2f s, %d frames: %s; GPU %.0f%%, render thread %.0f%% of their time for %.3g refreshes\n",
             S.fresh_s, S.fresh_n, S.ib.made ? "made" : want ? "aside" : "off", 100 * gpu_share, 100 * cpu_share, refr);
@@ -482,7 +501,7 @@ double inbetween_dynres_ms(double ms) {
 // (device.c) what else dynamic resolution goes by where the GPU's clock is known (vr_fit.h); false: not here
 bool inbetween_width_in(VrWidthIn *in) {
     if (!fit_on()) return false;
-    *in = (VrWidthIn){.counts = S.settled, .new_level = S.new_level, .world = S.settle.scene != 0, .least = S.ib.made ? IB_LEAST_WIDTH_FIT : 0};
+    *in = (VrWidthIn){.counts = S.settled, .new_level = S.new_level, .world = S.settle.scene != 0, .least = S.ib.made ? S.least.least > 0 ? S.least.least : IB_LEAST_WIDTH_FIT : 0};
     S.new_level = false;
     return true;
 }

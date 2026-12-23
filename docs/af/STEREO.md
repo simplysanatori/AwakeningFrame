@@ -557,6 +557,10 @@ macOS and Android, both decide as above and as in PASSES.md. `LARECOMP_VR_FIT=0`
   the last 3 half seconds were over the budget, to 92% of it; up to the same place in one go after two seconds with room for
   two steps or more (it was 32 px every 3 s; a level's fade-out is light too and lasts one second), never without the world on screen. Where going up was too much within 5 s it waits 10 s, then 20, 40, 60, until the next level.
 - **The least width** while in-betweens are made is 1400 px: the rule counts on it and dynamic resolution keeps to it.
+  Where the GPU has no time for them at that, it goes as low as it takes to keep them (to 97% of the time there is), in one go
+  and to `LARECOMP_XR_INBETWEEN_LEAST` pixels at the least (1152; `1400`: they step aside there). Up again after two
+  seconds with room for two steps, later each time that was too much. Only for the GPU's time: where the render thread has none
+  for them they step aside, as narrower eyes would not help it. The log has `[inbetween] the eyes at <n> px or more to keep them`.
   Stepped aside it is `LARECOMP_VR_DYNRES_MIN` (1152) again.
 - **Stepping aside** takes a second when the estimate is over the time by more than a twentieth, two when by less.
 - **The clock** follows the load. GPU times are taken to the most it may run at now (time x clock / top). In Mabe that changes

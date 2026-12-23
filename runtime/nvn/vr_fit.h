@@ -116,6 +116,39 @@ static inline double vr_ib_cpu_share(const VrIbCost *c, double refr, double per,
     return (fmax(c->cpu, (most - 1) * per) + (mode == 2 ? 2 : 1) * c->ib_cpu) / (most * per);
 }
 
+// ---- how narrow the eyes may get to keep them. `usual` pixels is the least they cost anywhere (vr_ib_frame_ms); where they don't
+// fit at that, the widest eyes they do fit at, `low` at the least. G, ib: the frame's GPU time and one in-between's at width p, img
+// as in vr_ib_frame_ms, room: the share of the time they may take at a width under `usual`. 0: they don't fit at `low` either
+#define VR_IB_ROOM 0.97       // (while they are made)
+#define VR_IB_ROOM_BACK 0.94  // (to be made: under the 95% they come back at)
+static inline double vr_ib_least(double G, double ib, double p, double img, double refr, double per, int mode, double reserve, double usual,
+                                 double low, double room) {
+    if (!(p > 0) || !(G > 0) || !(low < usual)) return usual;
+    for (double w = usual;; w -= VR_WIDTH_STEP) {
+        if (w < low) w = low;
+        double at = vr_ib_frame_ms(G, p, img, w);
+        VrIbCost c = {at, ib * at / G, 0, 0};
+        if (vr_ib_gpu_share(&c, refr, per, mode, reserve) <= (w == usual || w == low ? 1 : room)) return w;
+        if (w == low) return 0;
+    }
+}
+// The width kept to from one half second to the next (0: none yet, `usual`): down at once, up again after VR_WIDTH_UP in a row
+// with room for two steps or for `usual`; later each time it had to go down again within 5 s of that
+typedef struct { double least, raised, wait, hold; int under; } VrIbLeast;
+static inline double vr_ib_least_next(VrIbLeast *s, double now, double want, double usual) {
+    if (!(s->least > 0)) s->least = usual;
+    if (s->raised > 0 && now - s->raised >= 5) s->raised = s->hold = 0;
+    if (!(want > 0)) return s->least;  // (they fit at none: vr_ib_next puts them aside)
+    if (want < s->least) {
+        if (s->raised > 0) s->hold = s->hold > 0 ? fmin(60, s->hold * 2) : 10, s->wait = now + s->hold, s->raised = 0;
+        s->least = want, s->under = 0;
+        return want;
+    }
+    s->under = want >= s->least + 2 * VR_WIDTH_STEP || (want > s->least && want == usual) ? s->under + 1 : 0;
+    if (s->under >= VR_WIDTH_UP && now >= s->wait) s->least = want, s->raised = now, s->under = 0;
+    return s->least;
+}
+
 // ---- one in-between's GPU time. It is a few submissions, whose timestamps are read VK_SUBS submissions later, a few frames on, so
 // the time read in a half second is not that of the in-betweens made in it, nor of those that went to a set alone: one drawn for a set
 // already replaced, or that the runtime had no image for, took the GPU as long. So each has its own submissions' time summed up, and
