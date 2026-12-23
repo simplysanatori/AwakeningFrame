@@ -38,7 +38,7 @@ static struct {
     float settle;      // LARECOMP_VR_BACKDROP_SETTLE: seconds after a level change, a warp or a blink before a capture
     float jump;        // a cell whose corners' distances from the capture's eye differ more than this share is left out
     bool log;
-    int edge;          // LARECOMP_VR_SCENE_EDGE: 1 (default) the void past the drawn world takes the colour next to it, fading out
+    int edge;          // LARECOMP_VR_SCENE_EDGE: 1 (off by default) the void past the drawn world takes the colour next to it, fading out
     float edge_reach;  // LARECOMP_VR_SCENE_EDGE_REACH: how far the colour reaches, share of the eye's height (0.18)
 } cfg;
 
@@ -57,7 +57,7 @@ static void cfg_init(void) {
     cfg.settle = envf("LARECOMP_VR_BACKDROP_SETTLE", 2.5f);
     cfg.jump = envf("LARECOMP_VR_BACKDROP_JUMP", 0.08f);
     cfg.log = getenv("LARECOMP_VR_BACKDROP_LOG") != NULL;
-    cfg.edge = (int)envf("LARECOMP_VR_SCENE_EDGE", 1);
+    cfg.edge = (int)envf("LARECOMP_VR_SCENE_EDGE", 0);
     cfg.edge_reach = envf("LARECOMP_VR_SCENE_EDGE_REACH", 0.18f);
 }
 
@@ -544,7 +544,7 @@ static bool fill(const StereoEyePost *e, const Live *live) {
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = cv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingAttachmentInfo za = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g.zb.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-                                    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = cfg.edge ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
                                     .clearValue = {.depthStencil = {1.0f, 0}}};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &ca, .pDepthAttachment = &za};
