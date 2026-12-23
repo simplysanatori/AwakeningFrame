@@ -116,19 +116,41 @@ static inline double vr_ib_cpu_share(const VrIbCost *c, double refr, double per,
     return (fmax(c->cpu, (most - 1) * per) + (mode == 2 ? 2 : 1) * c->ib_cpu) / (most * per);
 }
 
-// ---- one in-between's GPU time. Its timestamps are read VK_SUBS submissions later, a few frames, so the time read in a half second
-// is not that of the in-betweens made in it, nor of those that went to a set alone: one drawn for a set already replaced, or that
-// the runtime had no image for, took the GPU as long. So they are counted when their time is read, whatever became of them.
+// ---- one in-between's GPU time. It is a few submissions, whose timestamps are read VK_SUBS submissions later, a few frames on, so
+// the time read in a half second is not that of the in-betweens made in it, nor of those that went to a set alone: one drawn for a set
+// already replaced, or that the runtime had no image for, took the GPU as long. So each has its own submissions' time summed up, and
+// counts when its last one is read, whatever became of it.
 // (A headset session at 90 Hz had one in-between at 1.18, 1.49 and 1.16 times a frame, a third of them drawn for nothing; 0.85 on
 // the bench, where none was.)
-typedef struct { uint64_t seq[64]; unsigned in, out; } VrIbDrawn;
+#define VR_IB_READ 8
+typedef struct {
+    uint64_t seq[64];  // the last submissions of those drawn, not read yet
+    unsigned in, out;
+    double ms;         // the time read so far of the one that is next
+    float one[VR_IB_READ];  // those read since vr_ib_take, ms each
+    int n;
+} VrIbDrawn;
 static inline void vr_ib_drew(VrIbDrawn *d, uint64_t seq) {  // (seq: its last submission)
+    if (d->in == d->out) d->ms = 0;
     if (d->in - d->out == 64) d->out++;
     d->seq[d->in++ % 64] = seq;
 }
-static inline int vr_ib_read(VrIbDrawn *d, uint64_t upto) {  // how many had their times read since the last call: those up to `upto`
-    int n = 0;
-    while (d->out != d->in && d->seq[d->out % 64] <= upto) d->out++, n++;
+// the submissions up to `upto` have been read (one without a time of its own, inside the one before it, is never told)
+static inline void vr_ib_upto(VrIbDrawn *d, uint64_t upto) {
+    while (d->out != d->in && d->seq[d->out % 64] <= upto) {
+        if (d->n < VR_IB_READ) d->one[d->n++] = (float)d->ms;
+        d->ms = 0, d->out++;
+    }
+}
+static inline void vr_ib_read(VrIbDrawn *d, uint64_t seq, double ms) {  // an in-between's submission `seq` took ms
+    vr_ib_upto(d, seq - 1);
+    d->ms += ms;
+    vr_ib_upto(d, seq);
+}
+static inline int vr_ib_take(VrIbDrawn *d, float one[VR_IB_READ], double *sum) {  // those read since the last call
+    int n = d->n;
+    *sum = d->n = 0;
+    for (int i = 0; i < n; i++) *sum += one[i] = d->one[i];
     return n;
 }
 

@@ -466,8 +466,8 @@ display's rate, the game's rate, Table Edge, Surroundings or the In-between Fram
 alone (`[inbetween] decided afresh after 0.55 s, 18 frames: made; ...`), with the holds and the noted areas forgotten.
 `LARECOMP_XR_INBETWEEN_RULE=old` judges as before.
 
-**What one costs.** Its GPU time is divided by the in-betweens it is the time of: those drawn, counted when their timestamps are
-read, a few frames later. Before, it was divided by those that went to a set. In that session the runtime had refused the
+**What one costs.** Each has the time of its own submissions summed up, and counts when its last timestamp is read, a few frames
+later, whatever became of it. Before, the time read was divided by the in-betweens that went to a set. In that session the runtime had refused the
 third pair's images and every third one was drawn for nothing, so the ratio read 1.18, 1.49 and 1.16; the 120 Hz session of the same day,
 where nothing was refused, had 0.93 and the bench 0.82 to 0.88. Whether SteamVR's compositor runs inside some of them on the
 Frame, which their timestamps can't tell, is not known: the `[gpuclk]` line below has the numbers for it.
@@ -475,7 +475,7 @@ Frame, which their timestamps can't tell, is not known: the `[gpuclk]` line belo
 **The game held at 30.** Where the pacer holds the game at 30 at a rate that gives 60, or the FPS target does (`pace_held_30`), a
 frame is shown for four refreshes at 120 Hz and three at 90, and the in-betweens, the budget and the cadence follow
 (`[xr] the game held at 30 fps: 4 refreshes a frame`, `at 60 fps again`). It used to count as 60: one in-between, then two
-refreshes with an older picture. The pacer is not told, its budgets stay those of 60. Both rates decide afresh and keep their own
+refreshes with an older picture. `LARECOMP_XR_REPROJ` draws for those refreshes too, three redraws a set in the pacer's hold at 120 Hz where it was one. The pacer is not told, its budgets stay those of 60. Both rates decide afresh and keep their own
 noted areas. When a hold ends, in-betweens that don't fit at 60 are left out at once, by what they cost at 30, and one
 whose refresh is now the next frame's is not drawn. `LARECOMP_XR_HOLD_CADENCE=0`: a hold counts as 60 again.
 

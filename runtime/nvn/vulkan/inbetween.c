@@ -101,6 +101,7 @@ bool inbetween_width_in(VrWidthIn *in) { (void)in; return false; }
 void stereo_replay_views(const XrEyeView ev[2], uint64_t id);
 void stereo_replay_views_off(void);
 int stereo_inbetween(bool (*eye_target)(int, VkImage *, VkImageView *, VkFormat *, VkExtent2D *), uint64_t *seq, uint32_t filled[2][2]);
+void inbetween_gpu_read(double ms);
 void renderer_get_scale(float *sx, float *sy);
 void renderer_set_scale(float sx, float sy);
 void renderer_get_alloc_scale(float *ax, float *ay);
@@ -318,12 +319,15 @@ static void rule(void) {
     bool fit = fit_on(), timed = S.have_prev && gpu >= S.prev_gpu && cpu >= S.cpu_mark && now - S.prev_ns < 200000000ull;
     double clk_game = S.have_prev && gpu >= S.prev_gpu ? (gpu - S.prev_gpu) / 1e6 : 0, top = fit ? gpu_clock_scale() : 1;
     S.prev_gpu = gpu, S.have_prev = true;
-    double ib_done = interp_replay_gpu_take();  // (read since the last frame: the in-betweens of a few frames before)
+    double ib_all = interp_replay_gpu_take(), ib_done;  // (read since the last frame: the in-betweens' of a few frames before)
     uint64_t seq = vk_pending_seq();
-    int ib_read = vr_ib_read(&S.drawn, seq > VK_SUBS + 1 ? seq - VK_SUBS - 1 : 0);
+    if (seq > VK_SUBS + 1) vr_ib_upto(&S.drawn, seq - VK_SUBS - 1);
+    float ib_one[VR_IB_READ];
+    int ib_read = vr_ib_take(&S.drawn, ib_one, &ib_done);
+    if (cfg.old) ib_done = ib_all;
     uint64_t area = area_now(), fell_now = xr_ib_fell(), level = level_now(), place = area;
     S.area_frames = area == S.place ? S.area_frames + 1 : 0, S.place = area;
-    gpu_clock_note(output_scale_vr_width(), clk_game, ib_done, ib_read, fell_now, S.area_frames);
+    gpu_clock_note(output_scale_vr_width(), clk_game, ib_one, ib_read, fell_now, S.area_frames);
     bool held30 = !cfg.old && xr_refreshes_avg() > xr_refreshes_unheld() + 0.01f;
     if (held30) area ^= 0x9e3779b97f4a7c15ull;
     if (S.hold.on && !hold30_here()) S.hold = (VrHold){0}, pace_xr_ib_hold(false);
@@ -494,6 +498,13 @@ bool inbetween_takes_set(void) {
     int64_t t[4];
     xr_reshow_times(t);
     return true;
+}
+
+// (interp.c, render thread, as exec.c's sub() reads a ring slot's timestamps before its next use: those of the submission VK_SUBS
+// before the one that begins)
+void inbetween_gpu_read(double ms) {
+    uint64_t seq = vk_pending_seq();
+    if (seq > VK_SUBS) vr_ib_read(&S.drawn, seq - VK_SUBS, ms);
 }
 
 // ---- the in-betweens of the set just submitted

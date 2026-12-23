@@ -95,12 +95,12 @@ double gpu_clock_scale(void) {
 static int g_drew, g_unused;
 void gpu_clock_drew(bool used) { g_drew++, g_unused += !used; }
 
-void gpu_clock_note(double eye_w, double game_ms, double ib_ms, int ib_n, uint64_t fell, unsigned area_frames) {
+void gpu_clock_note(double eye_w, double game_ms, const float *ib_each, int ib_n, uint64_t fell, unsigned area_frames) {
     static int every = -1;
     static int n, n_max;
     static uint64_t t0, fell0;
     static double lo, hi, sum, game, ib, top;
-    // One in-between's time, each as it was read: they repeat the same frame, so where most take about the least and some a good deal
+    // One in-between's time, each of them: they repeat the same frame, so where most take about the least and some a good deal
     // more, those had other work of the GPU's in between (SteamVR's compositor), which their timestamps can't tell from their own
     static float each[512];
     static int ne;
@@ -113,9 +113,13 @@ void gpu_clock_note(double eye_w, double game_ms, double ib_ms, int ib_n, uint64
     uint64_t now = plat_now_ns();
     if (!n) lo = hi = c, sum = game = ib = top = 0, n_max = 0;
     if (!t0) t0 = now;
+    double ib_ms = 0;
+    for (int i = 0; i < ib_n; i++) {
+        ib_ms += ib_each[i];
+        if (ne < 512) each[ne++] = ib_each[i];
+    }
     lo = c < lo ? c : lo, hi = c > hi ? c : hi, sum += c, game += game_ms, ib += ib_ms, top += (game_ms + ib_ms) * gpu_clock_scale(), n++;
     n_max += c >= g_max;
-    if (ib_n > 0 && ne < 512) each[ne++] = (float)(ib_ms / ib_n);
     if (every ? n < every : now - t0 < 5000000000ull) return;
     char one[160] = "";
     if (ne || g_drew) {

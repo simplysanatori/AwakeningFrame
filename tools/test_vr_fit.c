@@ -158,17 +158,33 @@ int main(void) {
     double sum = 0;
     int used = 0, read = 0;
     uint64_t seq = 100;
-    double times[2000];
-    for (int f = 0, k = 0, g = 0; f < 600; f++) {
-        seq += 5;
-        for (; g < k && d.seq[g % 64] + 24 <= seq && g < (int)d.in; g++) sum += times[g];  // (read)
-        read += vr_ib_read(&d, seq - 24);
-        if (f % 2) times[k] = 8.5, vr_ib_drew(&d, ++seq), used += k++ % 3 != 2;
+    bool each = true;
+    float one[VR_IB_READ];
+    static double took[8000];  // (a submission's time; 0: not an in-between's. The game's own are read and not told)
+    for (int f = 0, k = 0; f < 600; f++) {
+        // (the frame's five, then every other frame an in-between of two, 6 and 2.5 ms; a slot is read as the submission 24 after it begins)
+        int n = 5 + (f % 2 ? 2 : 0);
+        for (int i = 0; i < n; i++) {
+            uint64_t s = ++seq - 24;
+            if (s < 8000 && took[s] > 0) vr_ib_read(&d, s, took[s]);
+            if (i >= 5) took[seq] = i == 5 ? 6 : 2.5;
+        }
+        if (f % 2) vr_ib_drew(&d, seq), used += k++ % 3 != 2;
+        vr_ib_upto(&d, seq - 24);
+        double ms;
+        int got = vr_ib_take(&d, one, &ms);
+        read += got, sum += ms;
+        for (int i = 0; i < got; i++) each &= fabs(one[i] - 8.5) < 0.01;
     }
-    check(fabs(sum / read - 8.5) < 0.01 && sum / used > 12, "its time by the ones it is the time of: 8.5 ms (by the ones used: over 12)");
+    check(read > 290 && each && fabs(sum / read - 8.5) < 0.01 && sum / used > 12, "its time by the ones it is the time of: 8.5 ms each (by the ones used: over 12)");
     VrIbDrawn full = {0};
+    double ms;
     for (uint64_t i = 1; i <= 200; i++) vr_ib_drew(&full, i);
-    check(vr_ib_read(&full, 200) == 64 && vr_ib_read(&full, 500) == 0, "more waiting than there is room for: the oldest forgotten");
+    vr_ib_upto(&full, 200);
+    check(full.out == full.in && vr_ib_take(&full, one, &ms) == VR_IB_READ && vr_ib_take(&full, one, &ms) == 0, "more waiting than there is room for: the oldest forgotten");
+    full = (VrIbDrawn){0}, vr_ib_drew(&full, 10), vr_ib_drew(&full, 13);
+    vr_ib_read(&full, 9, 4), vr_ib_read(&full, 12, 3), vr_ib_upto(&full, 13);
+    check(vr_ib_take(&full, one, &ms) == 2 && one[0] == 4 && one[1] == 3, "a last submission without a time of its own: the next one's isn't taken for it");
 
     // the decision. The session of 2026-12-22: stepped aside in Mabe Village twice, then the player went from 60 to 30 there
     check(vr_ib_window_done(30, 0.5, false) && !vr_ib_window_done(15, 0.5, false) && vr_ib_window_done(15, 0.5, true) && !vr_ib_window_done(11, 0.6, true) &&

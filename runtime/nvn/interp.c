@@ -553,7 +553,9 @@ static pthread_mutex_t img_lock = PTHREAD_MUTEX_INITIALIZER;
 // Both take the GPU's busy time, not a command buffer's start to end: that span also holds the time it sat behind the
 // work queued before it. Metal measured spans: an M3 Max at 1280x720 had the in-between's present pass at 0.9 ms, then
 // 5 ms while the game's own frame was heavier, and the budget stopped making in-betweens.
+void inbetween_gpu_read(double ms) __attribute__((weak));  // (nvn/vulkan/inbetween.c, VR builds only: it pairs them itself)
 void interp_replay_gpu(double ms) {  // (completion handlers, in submission order: an in-between's replay, then its compose)
+    if (inbetween_gpu_read) inbetween_gpu_read(ms);
     pthread_mutex_lock(&img_lock);
     img_replay_acc += ms;
     pthread_mutex_unlock(&img_lock);
