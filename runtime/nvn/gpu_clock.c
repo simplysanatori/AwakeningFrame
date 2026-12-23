@@ -1,0 +1,109 @@
+// The GPU's clock and the [gpuclk] line (gpu_clock.h)
+#include "gpu_clock.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../platform.h"
+#include "../rt.h"
+
+static double g_mhz, g_max;
+static uint64_t g_cost_ns, g_reads;  // what the reads took
+
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+static int fd_cur = -1, fd_max = -1;
+static const char *root(void) {  // (LARECOMP_GPU_CLOCK_DIR: a test's folder in place of the system's)
+    const char *e = getenv("LARECOMP_GPU_CLOCK_DIR");
+    return e && *e ? e : "/sys/class/devfreq";
+}
+
+static double read_mhz(int fd) {
+    char b[32];
+    ssize_t n = pread(fd, b, sizeof b - 1, 0);
+    if (n <= 0) return 0;
+    b[n] = 0;
+    return atof(b) / 1e6;
+}
+
+static int open_in(const char *dir, const char *name) {
+    char p[512];
+    snprintf(p, sizeof p, "%s/%s/%s", root(), dir, name);
+    return open(p, O_RDONLY | O_CLOEXEC);
+}
+
+static void text_of(const char *dir, const char *name, char *out, size_t n) {
+    int fd = open_in(dir, name);
+    ssize_t r = fd >= 0 ? read(fd, out, n - 1) : 0;
+    if (fd >= 0) close(fd);
+    out[r > 0 ? r : 0] = 0;
+    out[strcspn(out, "\n")] = 0;
+}
+
+static void find(void) {
+    DIR *d = opendir(root());
+    if (!d) return;
+    for (struct dirent *e; fd_cur < 0 && (e = readdir(d));) {
+        if (!strstr(e->d_name, "gpu")) continue;
+        fd_cur = open_in(e->d_name, "cur_freq");
+        if (fd_cur < 0) continue;
+        fd_max = open_in(e->d_name, "max_freq");
+        if (!(read_mhz(fd_cur) > 0) || fd_max < 0 || !(read_mhz(fd_max) > 0)) {
+            close(fd_cur), fd_cur = -1;
+            if (fd_max >= 0) close(fd_max), fd_max = -1;
+            continue;
+        }
+        char gov[64], poll[32], all[256];
+        text_of(e->d_name, "governor", gov, sizeof gov);
+        text_of(e->d_name, "polling_interval", poll, sizeof poll);
+        text_of(e->d_name, "available_frequencies", all, sizeof all);
+        LOG("[gpuclk] %s: %.0f MHz, at most %.0f; governor %s, polled every %s ms; %s\n", e->d_name, read_mhz(fd_cur), read_mhz(fd_max),
+            gov, poll[0] ? poll : "?", all);
+    }
+    closedir(d);
+}
+
+void gpu_clock_frame(void) {
+    static bool looked;
+    static uint64_t t_max;
+    if (!looked) looked = true, find();
+    if (fd_cur < 0) return;
+    uint64_t t0 = plat_now_ns();
+    g_mhz = read_mhz(fd_cur);
+    if (t0 - t_max > 500000000ull) t_max = t0, g_max = read_mhz(fd_max);
+    g_cost_ns += plat_now_ns() - t0, g_reads++;
+}
+#else
+void gpu_clock_frame(void) {}
+#endif
+
+double gpu_clock_mhz(void) { return g_max > 0 ? g_mhz : 0; }
+double gpu_clock_max_mhz(void) { return g_mhz > 0 ? g_max : 0; }
+
+void gpu_clock_note(double eye_w, double game_ms, double ib_ms, uint64_t fell, unsigned area_frames) {
+    static int every = -1;
+    static int n, n_max;
+    static uint64_t t0, fell0;
+    static double lo, hi, sum, game, ib;
+    if (every < 0) {
+        const char *e = getenv("LARECOMP_GPU_CLOCK_LOG");
+        every = e && atoi(e) > 0 ? atoi(e) : 0;
+    }
+    if (!every && !(gpu_clock_mhz() > 0)) return;
+    double c = gpu_clock_mhz();
+    uint64_t now = plat_now_ns();
+    if (!n) lo = hi = c, sum = game = ib = 0, n_max = 0;
+    if (!t0) t0 = now;
+    lo = c < lo ? c : lo, hi = c > hi ? c : hi, sum += c, game += game_ms, ib += ib_ms, n++;
+    n_max += c >= g_max;
+    if (every ? n < every : now - t0 < 5000000000ull) return;
+    LOG("[gpuclk] %.0f MHz (%.0f to %.0f, at most %.0f: %d of %d frames there); eyes %.0f px, game frame GPU %.2f ms, its in-betweens %.2f ms; "
+        "%llu not finished for their refresh; %u frames in this area; %.1f fps; a read %.1f us\n", sum / n, lo, hi, g_max, n_max, n, eye_w,
+        game / n, ib / n, (unsigned long long)(fell - fell0), area_frames, n / ((now - t0) / 1e9), g_reads ? g_cost_ns / 1e3 / g_reads : 0.0);
+    n = 0, t0 = now, fell0 = fell, g_cost_ns = g_reads = 0;
+}

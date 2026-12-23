@@ -59,6 +59,7 @@
 #include "../../platform.h"
 #include "../../rt.h"
 #include "../cam_override.h"
+#include "../gpu_clock.h"
 #include "../interp.h"
 #include "stereo.h"
 #include "vk.h"
@@ -92,6 +93,7 @@ uint64_t renderer_exec_frame(void);
 uint64_t renderer_present_count(void);
 bool vk_gpu_split_ns(uint64_t out[4]);
 double output_scale_vr_least(double G, double least);
+double output_scale_vr_width(void);
 #define IB_LEAST_WIDTH 1728  // (pixels: the eye width dynamic resolution may be counted on to go down to, to fit them; the Steam Frame's full one)
 
 static struct {
@@ -152,6 +154,7 @@ static struct {
     int w_late;                // in-betweens the render thread came to after their time
     int over, under;           // windows in a row over the budget / under 85% of it
     double ratio_gpu, ratio_cpu;  // one in-between's time over the game frame's (measured, averaged over windows; 1 until then)
+    unsigned area_frames;      // game frames since the area began
     uint64_t area, aside_until, back_at, hold_ns;
     uint64_t steps;            // changes so far
     float sx, sy, ax, ay;      // the render scale the frame was drawn at (inbetween_frame_scale)
@@ -209,6 +212,8 @@ static void rule(void) {
     uint64_t sp[4], now = plat_now_ns(), cpu = plat_thread_cpu_ns();
     uint64_t gpu = vk_gpu_split_ns(sp) ? sp[0] + sp[1] : 0;
     S.frames++;
+    gpu_clock_frame();
+    double clk_game = S.have_prev && gpu >= S.prev_gpu ? (gpu - S.prev_gpu) / 1e6 : 0;
     if (S.have_prev && gpu >= S.prev_gpu && cpu >= S.cpu_mark && now - S.prev_ns < 200000000ull) {
         double g = (gpu - S.prev_gpu) / 1e6, c = (cpu - S.cpu_mark) / 1e6;
         if (cfg.test_ms && (long)S.frames >= cfg.test_from && (cfg.test_to < 0 || (long)S.frames < cfg.test_to))
@@ -216,8 +221,11 @@ static void rule(void) {
         S.w_gpu += g, S.w_cpu[S.wn++] = c;
     }
     S.prev_gpu = gpu, S.have_prev = true;
-    S.w_ib_gpu += interp_replay_gpu_take();  // (finished since the last frame: the in-betweens of a frame or two before)
+    double ib_done = interp_replay_gpu_take();  // (finished since the last frame: the in-betweens of a frame or two before)
+    S.w_ib_gpu += ib_done;
     uint64_t area = area_now(), fell_now = xr_ib_fell();
+    S.area_frames = area == S.area ? S.area_frames + 1 : 0;
+    gpu_clock_note(output_scale_vr_width(), clk_game, ib_done, fell_now, S.area_frames);
     if (area != S.area) {  // (the window's frames were the area left: a window of the new one decides for it)
         S.area = area;
         S.wn = S.wib = S.wimg = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;

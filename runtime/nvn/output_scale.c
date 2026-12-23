@@ -1280,6 +1280,7 @@ double output_scale_vr_least(double G, double least) {
     double lo = fmax(vrd_min, least);
     return vrd_on > 0 && vrd_p > lo ? vrd_pred(G, vrd_p, lo) : G;
 }
+double output_scale_vr_width(void) { return vrd_p; }  // (pixels, the eyes' now; 0 before the first frame)
 // (runtime/vr_settings.c, the VR tab's Dynamic Resolution row) on / off while the game runs; on starts at full size
 void diet_set_dynres(int on) { __atomic_store_n(&vrd_set, on != 0, __ATOMIC_RELAXED); }
 double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsigned eye_w) {
