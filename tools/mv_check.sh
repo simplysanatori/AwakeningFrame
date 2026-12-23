@@ -38,7 +38,7 @@
 # spots.tsv, sessions.tsv. Prints a pass/fail table; exit 0 all pass, 1 a FAIL, 2 usage, 75 could not run.
 # Each session holds ~/.cache/af-bench-lock while it runs (released after; a session is ~2.5 minutes), never runs beside
 # another lasrecomp, and waits for ~/.cache/headset-in-use to clear. Environment: AF_HEADSET_FLAG, AF_BENCH_LOCK, AF_BENCH_PRIORITY,
-# MV_CHECK_INPUT (more LARECOMP_INPUT events, after the ones that load the save), MV_CHECK_PYTHON (a Python with PIL), XRMOCK_JSON, VR_TOUR_SAVE (the test save folder holding save_0/).
+# MV_CHECK_INPUT (more LARECOMP_INPUT events, after the ones that load the save), MV_CHECK_DYNRES (1: the eyes are not always full size; with LARECOMP_VR_DYNRES_STEP=<s>,<px> in --env), MV_CHECK_PYTHON (a Python with PIL), XRMOCK_JSON, VR_TOUR_SAVE (the test save folder holding save_0/).
 set -uo pipefail
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TREE=$(cd "$SELF/.." && pwd)
@@ -216,7 +216,7 @@ run_session() {   # <label> <env words...>   (a session: one game, every spot)
     (
         cd "$ROOT" || exit 99
         env -u LARECOMP_XR_QUAD -u LARECOMP_XR_EYE_SCALE -u LARECOMP_XR_YAW -u LARECOMP_XR_PREDICT -u LARECOMP_STEREO -u LARECOMP_XR_LAYOUT "$@" $ALL_ENV \
-            ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=offscreen LARECOMP_NO_LAUNCHER=1 LARECOMP_NO_AUDIO=1 LARECOMP_NO_UPDATE_CHECK=1 LARECOMP_VR_DYNRES=0 \
+            ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=offscreen LARECOMP_NO_LAUNCHER=1 LARECOMP_NO_AUDIO=1 LARECOMP_NO_UPDATE_CHECK=1 LARECOMP_VR_DYNRES=${MV_CHECK_DYNRES:-0} \
             LARECOMP_SETTINGS="$ROOT/settings.ini" LARECOMP_SAVE_DIR="$ROOT/save" LARECOMP_BLUR_REMOVAL=1 LARECOMP_CHEATS=hearts \
             LARECOMP_SYNC_SHADERS=1 LARECOMP_INPUT="$INPUT" LARECOMP_HOST_INPUT="$HOSTINPUT" LARECOMP_WARP_AT="${WARPS%,}" \
             LARECOMP_STEREO_DUMP_AT="${DUMPS%,}" LARECOMP_STEREO_DUMP_DIR="$S/eyes" \

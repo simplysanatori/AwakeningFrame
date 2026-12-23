@@ -1166,6 +1166,10 @@ typedef struct {
 } RtState;
 
 typedef struct { uint64_t addr, size; } Range;
+// (the scene's last passes, post_make) a uniform block as it was when its draw was held: the draw may be made in a later frame
+enum { HELD_BLOCKS = 4 };
+typedef struct { uint8_t b[256]; uint32_t size; int stage, idx; } HeldBlock;
+static const HeldBlock *held_blocks;
 
 static struct {
     RtState rt;
@@ -4481,6 +4485,9 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     if ((si->cbuf_dynamic & (1u << k)) && r.size) size = r.size > 0x10000 ? 0x10000 : r.size;
     if (size > r.size && r.size) size = r.size;
     if (size < 16) size = 16;
+    if (held_blocks && stage < 2)
+        for (int i = 0; i < HELD_BLOCKS; i++)
+            if (held_blocks[i].size >= size && held_blocks[i].stage == stage && held_blocks[i].idx == idx) return ubo_span(vk_transient_copy(held_blocks[i].b, size, 256), size);
     if (g_mvp && stage < 2 && ((g_mv_bits[stage] >> k) & 1)) {  // (multiview: both eyes' copies, eye 1's rows apart)
         VkDescriptorBufferInfo pb;
         if (cam_pair(stage, r, size, si->cbuf_mv_rows[k], &pb)) { cc_mark(stage, idx); mvs.cam_draws++; return pb; }
@@ -8820,8 +8827,8 @@ static Prog *mv_program(Prog *pr, const ShaderKey *vkey, const ShaderKey *fkey) 
 // full-size passes: the scene times its two AO maps, that plus the glow, the tonemap (into the eyes' output: stereo_composite). On a
 // tiled GPU each is a load, a store and a texture read of the whole eye. LARECOMP_VR_POST_FOLD: the first two wait, and the tonemap draws
 // all three (its own shader with the others' reads in it). Whatever else reads or writes their targets, or writes what they read, before
-// that gets them drawn first, as does a read later in the same frame. A target left out is noted (POST_LOST): it holds an older picture until
-// it is written whole again; a read of it is logged and ends the saving. =2 (a test): they wait and are then always drawn.
+// that gets them drawn first, as does a read later, until what they read is written again (a pause screen shows the last picture). A
+// target left out is noted (POST_LOST): it holds an older picture until it is written whole again; a read of it is logged and ends the saving. =2 (a test): they wait and are then always drawn.
 // LARECOMP_VR_POST_REUSE: an in-between of a frame drawn so leaves out the AO's and the glow's own passes and their copies (POST_CHAIN:
 // their targets, learned from the frame's draws; one that anything else reads is not: POST_OTHER) and takes the frame's, each read
 // turned by the head's rotation between the two views. =2 (a test): not turned.
@@ -8833,13 +8840,13 @@ static Prog *mv_program(Prog *pr, const ShaderKey *vkey, const ShaderKey *fkey) 
 #define FS_GLOW_IN 0xf2f5df1c1be118a0ull    // t0: the scene at half size
 #define FS_GLOW_UP 0x6d74240865f058e4ull
 #define POST_REC 32  // (a held draw's command, in words)
-typedef struct { __typeof__(st) s; uint64_t rec[POST_REC]; InterpAt at; bool indexed; } PostDraw;
+typedef struct { __typeof__(st) s; uint64_t rec[POST_REC]; InterpAt at; HeldBlock u[HELD_BLOCKS]; bool indexed; } PostDraw;
 static void draw_(CmdRec *r, bool indexed);
 static struct {
     int n;               // waiting: 1 the AO's apply, 2 the glow's add too
     bool drawn;          // the tonemap has drawn them: t[] hold an older picture
     uint64_t frame;      // theirs
-    PostDraw d[2];
+    PostDraw d[2];  // (with their uniform blocks as they were: the game writes its memory again for its next frames)
     NvnTexture *t[2], *in[4];  // their targets; what they read: the scene, the AO maps, the glow
     uint64_t h[4];       // (in's handles)
     float k[4];          // the glow's strength
@@ -8857,7 +8864,7 @@ static struct {
     struct { NvnTexture *s, *d; } cp[16];  // this frame's copies
     int ncp;
     uint64_t cp_frame;
-    uint64_t n_drawn, n_ib, n_made, n_late, n_left[3];
+    uint64_t n_drawn, n_ib, n_made, n_late, n_later, n_left[3];
 } pf;
 static const int k_post_slot[3] = {29, 30, 31};  // (the AO maps' and the glow's texture slots for the merged draw)
 static const float *post_rows(void) { return pf.rows[0]; }
@@ -8883,7 +8890,6 @@ static void post_forget(void) {  // what waited is not drawn: its targets hold a
     for (int i = 0; i < pf.n; i++) post_set(pf.t[i], POST_LOST, POST_HELD);
     pf.n = 0, pf.drawn = false;
 }
-static void post_tick(void) { if (pf.n && pf.frame != post_frame()) post_forget(); }
 static void post_gone(const NvnTexture *t) {  // t is destroyed (NULL: every texture)
     bool ours = !t;
     for (int i = 0; i < 2; i++) ours |= t == pf.t[i];
@@ -8900,21 +8906,29 @@ static void post_make(const char *why) {
     bool comp = wx_composite, mir = wx_mirror, back = pause_backdrop, red = st_redirected;
     float mw = g_mirror_w, ao = g_ao_taps;
     int n = pf.n;
+    // (in a later frame - a screen that shows the last picture again, the scene not drawn anew - not logged: their records are the
+    // old frame's, and that frame's in-betweens find the targets made)
+    bool log = g_interp_log, later = pf.frame != post_frame();
+    if (later) g_interp_log = false;
     if (pf.drawn) pf.n_late++; else pf.n_made++;
-    if (pf.n_late + pf.n_made <= 8) LOG("[diet] last passes: drawn apart in frame %llu (%s)\n", (unsigned long long)post_frame(), why);
+    if (pf.n_late + pf.n_made <= 8 || (later && pf.n_later++ < 4))
+        LOG("[diet] last passes: frame %llu's drawn apart in frame %llu (%s)\n", (unsigned long long)pf.frame, (unsigned long long)post_frame(), why);
     pf.making = true;
     InterpAt at = interp_at();  // (their uniform blocks are logged, or read, as theirs: not the draw's that made this happen)
     for (int i = 0; i < n; i++) {
-        interp_at_set(pf.d[i].at, true);
+        if (g_interp_log) interp_at_set(pf.d[i].at, true);
         post_set(pf.t[i], 0, POST_HELD | POST_LOST);
         vk_end_pass();
         st = pf.d[i].s;
         st.rt_dirty = true;
         st_redirected = false;
+        held_blocks = later ? pf.d[i].u : NULL;
         draw_((CmdRec *)pf.d[i].rec, pf.d[i].indexed);
+        held_blocks = NULL;
     }
     vk_end_pass();
-    interp_at_set(at, false);
+    if (g_interp_log) interp_at_set(at, false);
+    g_interp_log = log;
     pf.making = false, pf.n = 0, pf.drawn = false;
     st = was;
     st.rt_dirty = true;
@@ -8943,15 +8957,13 @@ static void post_sampled(NvnTexture *t) {
 }
 static void post_read(NvnTexture *t, bool copy) {  // a copy or a dispatch reads t
     if (!post_bits(t)) return;
-    post_tick();
     if (pf.n && (t == pf.t[0] || t == pf.t[1])) post_make("read by a copy or a dispatch");
     if (post_bits(t) & POST_LOST) post_lost_read(t);
     if ((post_bits(t) & POST_CHAIN) && !copy && !g_interp_replaying) post_not_ours(t);  // (a copy: post_copied_on)
 }
 static void post_write(NvnTexture *t, bool whole) {  // t is written by a clear, a copy or an upload
     if (pf.n) {
-        post_tick();
-        bool hit = pf.n && (t == pf.t[0] || (pf.n == 2 && t == pf.t[1]));
+        bool hit = (t == pf.t[0] || (pf.n == 2 && t == pf.t[1]));
         for (int i = 0; pf.n && i < (pf.n == 2 ? 4 : 3); i++) hit |= t == pf.in[i];
         if (hit && !pf.making) { if (pf.drawn) post_forget(); else post_make("written before the tonemap"); }
     }
@@ -9002,8 +9014,20 @@ static void post_why(const char *why, int a, int b) {  // (the first few times) 
     static int n;
     if (n++ < 12) LOG("[diet] last passes: frame %llu%s: %s (%d %d)\n", (unsigned long long)post_frame(), g_interp_replaying ? ", an in-between" : "", why, a, b);
 }
-static bool post_hold(const CmdRec *r, bool indexed, int i) {
+static bool post_hold(const CmdRec *r, bool indexed, const Prog *pr, int i) {
     if (r->size > sizeof pf.d[i].rec) { post_why("the command is too long", (int)r->size, i); return false; }
+    int nb = 0;
+    const ShaderInfo *in[2] = {pr->vi, pr->fi};
+    memset(pf.d[i].u, 0, sizeof pf.d[i].u);
+    for (int sg = 0; sg < 2; sg++)
+        for (int k = 3; k < 18; k++) {
+            Range b = st.ubuf[sg][k - 3];
+            if (!(in[sg]->cbuf_mask & (1u << k)) || !b.addr) continue;
+            HeldBlock *h = nb < HELD_BLOCKS ? &pf.d[i].u[nb++] : NULL;
+            uint64_t size = b.size && b.size < sizeof h->b ? b.size : sizeof h->b;
+            if (h) memcpy(h->b, (const void *)(uintptr_t)b.addr, size), h->size = (uint32_t)size, h->stage = sg, h->idx = k - 3;
+            if (!h || (in[sg]->cbuf_size[k] ? in[sg]->cbuf_size[k] : 256) > size) post_why("a uniform block is not kept whole", (int)in[sg]->cbuf_size[k], (int)b.size);
+        }
     NvnTexture *t = st.rt.color[0];
     memcpy(pf.d[i].rec, r, r->size);
     pf.d[i].s = st, pf.d[i].indexed = indexed, pf.d[i].at = interp_at();
@@ -9062,7 +9086,6 @@ static int post_draw(const CmdRec *r, bool indexed, const Prog *pr) {
         else if ((fs == FS_GLOW_UP || fs == FS_BLUR) && (post_bits(post_tex(pr, 0)) & POST_CHAIN)) post_chain(rt);
         else if (post_bits(rt) & POST_CHAIN) post_not_ours(rt);
     }
-    if (pf.n) post_tick();
     bool next = pf.n && !pf.drawn && ((pf.n == 1 && fs == FS_GLOW_ADD) || (pf.n == 2 && fs == FS_TONEMAP)) && post_tex(pr, pf.n == 1 ? 1 : 0) == pf.t[pf.n - 1] && wx_mirror == false;
     if (pf.n) {  // does it touch what waits, or what that reads?
         bool rd = false, wr = false;
@@ -9084,6 +9107,7 @@ static int post_draw(const CmdRec *r, bool indexed, const Prog *pr) {
         } else if (wr) post_forget();
     }
     if (pf.off || f < pf.rest) { post_set(rt, 0, POST_LOST); return 0; }
+    if (fs == FS_AO_APPLY && pf.n && pf.drawn) post_forget();  // (the last frame's: this one's take their place)
     if (fs == FS_AO_APPLY && !pf.n) {
         // (an in-between as its frame was: the frame's log has the draws' uniforms as they were drawn then)
         bool ready = g_interp_replaying ? pf.ok_frame == f : pf.pipe && pf.fp;
@@ -9093,7 +9117,7 @@ static int post_draw(const CmdRec *r, bool indexed, const Prog *pr) {
             pf.in[0] = t[2], pf.in[1] = t[0], pf.in[2] = t[1];
             const int at[3] = {2, 0, 1};
             for (int i = 0; i < 3; i++) pf.h[i] = st.tex[1][((int)pr->fi->tex[at[i]].handle_offset - 0x20) / 8];
-            if (post_hold(r, indexed, 0)) return 1;
+            if (post_hold(r, indexed, pr, 0)) return 1;
         } else if (pf.pipe || !pf.fp) post_why(!pf.fp ? "no merged program yet" : "the AO's pass is not as known", ready, post_whole(r));
     } else if (next && fs == FS_GLOW_ADD) {
         NvnTexture *g = post_tex(pr, 0);
@@ -9102,7 +9126,7 @@ static int post_draw(const CmdRec *r, bool indexed, const Prog *pr) {
             rt != pf.t[0] && rt != pf.in[0] && u.addr && u.size >= 16 && st.tpool == pf.d[0].s.tpool && post_whole(r)) {
             pf.in[3] = g, pf.h[3] = st.tex[1][((int)pr->fi->tex[0].handle_offset - 0x20) / 8];
             if (!g_interp_replaying) memcpy(pf.k, (const void *)(uintptr_t)u.addr, 16);  // (an in-between: its frame's, the memory may be the next one's by now)
-            if (post_hold(r, indexed, 1)) return 1;
+            if (post_hold(r, indexed, pr, 1)) return 1;
         }
         post_make("the glow's pass is not as known");
     } else if (next && fs == FS_TONEMAP) {

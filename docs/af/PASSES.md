@@ -148,9 +148,11 @@ The savings (all VR only, flat unchanged; on by default: the alias, the lazy cop
   scene times its two AO maps, that plus the glow, and the tonemap into the eyes' output. The first two wait and the tonemap
   draws all three: its own shader with the others' reads put in front of its one texture read (`runtime/nvn/vulkan/post_fold.h`,
   `tools/test_post_fold.c`). Two full-size loads and stores a picture less. Whatever else reads or writes their targets, or
-  writes what they read, gets them drawn first; a read later in the same frame gets them drawn then, and a place that does so
-  for 8 frames has them drawn as they come for 900. A read of a target left out in an earlier frame is logged (`has been read`) and ends the saving
-  for the session. Until the merged pipeline is built the three are drawn as they come. `2` (a test): they wait and are then always drawn apart.
+  writes what they read, gets them drawn first; a read later, also in a later frame that has not drawn the scene again (a pause
+  screen), gets them drawn then, and a place that does so for 8 frames has them drawn as they come for 900. A read of a target
+  whose passes can't be drawn any more is logged (`has been read`) and ends the saving
+  for the session. A draw made in a later frame gets its uniform blocks as they were. Until the merged pipeline is built the three are
+  drawn as they come. `2` (a test): they wait and are then always drawn apart.
 - `LARECOMP_VR_POST_REUSE` (on; `0` off; needs the one above): an in-between leaves out the AO's and the glow's own passes, with
   the copies and clears that only feed them, and takes its frame's. The merged pass reads them where the frame's view saw the same
   direction (the head's rotation between the two; its own movement in a refresh is a fraction of an AO pixel at the table's
