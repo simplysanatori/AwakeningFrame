@@ -199,6 +199,7 @@ bool vk_tex_depth_compare(NvnTexture *t);  // t's image can be sampled with a de
 VkFormat vk_view_format(TexBackend *b, VkFormat want);  // want, or the image's own format where want isn't allowed
 void vk_convert_nv12(TexBackend *b, const void *nv12, uint32_t w, uint32_t h, uint32_t stride, uint32_t uv_off);  // exec.c
 VkImageView vk_dummy_color_view(uint32_t w, uint32_t h, uint32_t samples);
+VkImageView vk_ui_depth_view(uint32_t w, uint32_t h, const TexBackend *like);  // (VR mode) a depth of the UI image's size
 VkSampler vk_sampler(NvnSamplerDesc *d);
 VkSampler vk_default_sampler(bool linear);
 void vk_image_init_layout(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect);

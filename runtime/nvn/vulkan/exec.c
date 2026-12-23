@@ -1254,11 +1254,14 @@ static bool ib_shared_skip_on(void) {
     }
     return g_ib_shared_skip;
 }
+static bool ui_over_eye_depth(void);
+// (stereo) the bound depth is a twin that the pass really gets (a UI image over it has its own depth: begin_pass)
+static bool rt_depth_twinned(void) { return st.rt.depth && vk_tex_twinned(st.rt.depth) && !ui_over_eye_depth(); }
 static uint64_t ib_shared_skipped[3];  // (stats) draws, clears, copies left out of in-betweens
 static bool ib_skip_rt(int kind) {  // kind 0 draw, 1 clear
     if (!g_interp_replaying || g_eye != 0 || !ib_shared_skip_on()) return false;
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i] && vk_tex_twinned(st.rt.color[i])) return false;
-    if (st.rt.depth && vk_tex_twinned(st.rt.depth)) return false;
+    if (rt_depth_twinned()) return false;
     if (!st.rt.ncolor && !st.rt.depth) return false;
     ib_shared_skipped[kind]++;
     return true;
@@ -1272,7 +1275,7 @@ static bool eye1_skip_rt(void) {
     bool tw = false, shared = false;
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i]) { if (vk_tex_twinned(st.rt.color[i])) tw = true; else shared = true; }
-    if (st.rt.depth) { if (vk_tex_twinned(st.rt.depth)) tw = true; else shared = true; }
+    if (st.rt.depth) { if (rt_depth_twinned()) tw = true; else shared = true; }
     if (tw && shared && !st_mixed_logged) {
         st_mixed_logged = true;
         LOG("[stereo] a pass with twinned and shared targets (the shared one is drawn by both eyes; logged once)\n");
@@ -1723,6 +1726,8 @@ void vk_exec_init(void) {
 }
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy);
+bool renderer_texture_ui(NvnTexture *t);  // (textures.c: VR mode, a UI image at its own scale)
+void renderer_get_alloc_scale(float *ax, float *ay);
 void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy);  // (textures.c: the part the contents occupy)
 bool renderer_texture_presented(NvnTexture *t);
 bool renderer_texture_first_write(NvnTexture *t);
@@ -1940,6 +1945,13 @@ static int content_extent(int e, bool scalable, float sc, float al) {
     return c < 1 ? 1 : c > e ? e : c;
 }
 
+static float depth_cleared = 1;  // what the game last cleared a depth target to
+static bool ui_over_eye_depth(void) {
+    if (!st.rt.ncolor || !st.rt.color[0] || !renderer_texture_ui(st.rt.color[0])) return false;
+    const TexBackend *c = st.rt.color[0]->backend, *d = vk_tex(st.rt.depth, true);
+    return c && d && (c->width != d->width || c->height != d->height);
+}
+
 static bool heap_whole_userptr(void);
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
@@ -2063,7 +2075,20 @@ static void begin_pass(void) {
         }
     pass_depth = pass_stencil = VK_FORMAT_UNDEFINED;
     bool has_d = false, has_s = false;
-    if (st.rt.depth) {
+    // (VR mode) a UI image over the scene's depth, which has the eyes' size: a pass covers only the part all its
+    // attachments have. The UI is in front of the scene everywhere and only tests, so it gets a cleared depth of its own
+    // size and the same format (the same pipelines), which is not kept.
+    bool ui_depth = st.rt.depth && ui_over_eye_depth();
+    if (ui_depth) {
+        const TexBackend *b = st.rt.depth->backend;
+        VkImageView v = vk_ui_depth_view(minw, minh, b);
+        VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v,
+                                       .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                       .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, .clearValue.depthStencil = {depth_cleared, 0}};
+        if (v && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) { da = a; has_d = true; pass_depth = b->format; }
+        if (v && (b->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) { sa = a; has_s = true; pass_stencil = b->format; }
+    }
+    if (st.rt.depth && !ui_depth) {
         renderer_mark_gpu_owned(st.rt.depth);
         VkImageView v = pass_view_mask ? vk_view_mv(st.rt.depth, &st.rt.dview, st.rt.has_dview, true)
                                        : vk_view(st.rt.depth, &st.rt.dview, st.rt.has_dview, true, TEXTYPE_2D);
@@ -2111,8 +2136,8 @@ static void begin_pass(void) {
     if (npclr && !placed) {  // (LARECOMP_VR_CLEAR_DEFER) deferred clears of these attachments: load ops, or made first
         for (int i = 0; i < st.rt.ncolor && i < 8; i++)
             if (st.rt.color[i] && ca[i].imageView) pclr_attach(st.rt.color[i], i, &ca[i], pass_view_mask, minw, minh);
-        if (has_d) pclr_attach(st.rt.depth, 8, &da, pass_view_mask, minw, minh);
-        if (has_s) pclr_attach(st.rt.depth, 9, &sa, pass_view_mask, minw, minh);
+        if (has_d && !ui_depth) pclr_attach(st.rt.depth, 8, &da, pass_view_mask, minw, minh);
+        if (has_s && !ui_depth) pclr_attach(st.rt.depth, 9, &sa, pass_view_mask, minw, minh);
         for (int i = 0; i < st.rt.ncolor && i < 8 && npclr; i++) pclr_make_tex(st.rt.color[i]);  // (left: in another slot)
         if (npclr) pclr_make_tex(st.rt.depth);
     }
@@ -2344,6 +2369,17 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
 
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil, uint32_t sval,
                   uint32_t smask) {
+    if (depth) depth_cleared = dval;
+    if (index < 0 && st.rt.depth && ui_over_eye_depth()) {  // (a UI image is bound with the scene's depth: that one is meant)
+        RtState rt = st.rt;
+        st.rt.ncolor = 0;
+        memset(st.rt.color, 0, sizeof st.rt.color);
+        st.rt_dirty = true;
+        clear(index, kind, color, mask, depth, dval, stencil, sval, smask);
+        st.rt = rt;
+        st.rt_dirty = true;
+        return;
+    }
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
@@ -7760,7 +7796,10 @@ static void stereo_composite(void) {
         clone_target(&g_hud, &g_hud_ok, win, 0x29, "stereo HUD");  // (0x29: RGBA16F, the window's float range plus alpha)
         vk_end_pass();
         TexBackend *hb = vk_tex(&g_hud, true);
-        hb->presented = true;  // (never twinned: eye 1 draws no HUD)
+        if (!hb->presented) {  // (never twinned: eye 1 draws no HUD; again: at the UI's own scale, renderer_set_ui_scale)
+            hb->presented = true;
+            hb = vk_tex(&g_hud, true);
+        }
         VkCommandBuffer cb = vk_cmd();
         vk_full_barrier(cb);
         VkClearColorValue z = {{0, 0, 0, 0}};
@@ -8732,6 +8771,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 (unsigned long long)renderer_exec_frame(), (unsigned long long)last_hash, st.color_state[0] & 1, st.blend[0][1],
                 st.blend[0][2], st.blend[0][3], st.blend[0][4], st.blend[0][5], st.blend[0][6], st.viewport[0][0], st.viewport[0][1],
                 st.viewport[0][2], st.viewport[0][3], pr->fi->ntex, (unsigned long long)r->x[2], (unsigned long long)st.ubuf[0][0].size);
+            if (st.rt.depth) LOG(" depth %ux%u test %d write %d stencil %d", st.rt.depth->width, st.rt.depth->height, st.ds[0], st.ds[1], st.ds[3]);
             if (u && st.ubuf[0][0].size == 560) LOG(" rect %g %g %g %g mv %g %g %g / %g %g %g", u[132], u[133], u[134], u[135], u[16], u[17], u[19], u[20], u[21], u[23]);
             if (c && st.ubuf[1][0].size >= 16) LOG(" fc0 %g %g %g %g (size %llu)", c[0], c[1], c[2], c[3], (unsigned long long)st.ubuf[1][0].size);
             LOG("\n");
@@ -9130,7 +9170,8 @@ static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tex += SDL_GetTicksNS() - prof_tx_;
     const void *hud_u = NULL;  // (runtime/hle/hud_corners.c: the window-wide uniforms of a UI draw)
     float hud_k = 1, hud_ky = 1;
-    if (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
+    bool ui_img = st.rt.ncolor && renderer_texture_ui(st.rt.color[0]);  // (VR mode: the image is the 16:9 box itself)
+    if ((ui_img || fabsf(pass_sx - pass_sy) > 0.01f * pass_sy) && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
         // Draws into the swapchain image (see renderer.m): composites fill the window, UI goes in a centred 16:9 box.
         bool reads_scene = false;
         for (int i = 0; i < pr->fi->ntex && i < 64; i++)
@@ -9170,6 +9211,16 @@ static void draw_(CmdRec *r, bool indexed) {
             vp_sx = vp_sy = u;
             vp_ox = (pw - st.rt.color[0]->width * u) * 0.5f;
             vp_oy = (ph - st.rt.color[0]->height * u) * 0.5f;
+        } else if (ui_img) {
+            // a picture with the eyes' shape (or a fill) covers the eye-shaped window: of it the box shows the centre
+            float ax, ay;
+            int pw, ph;
+            renderer_get_alloc_scale(&ax, &ay);
+            pass_size(&pw, &ph);
+            float u = fminf(ax, ay);
+            vp_sx = pass_sx * ax / u, vp_sy = pass_sy * ay / u;
+            vp_ox = (pw - st.rt.color[0]->width * vp_sx) * 0.5f;
+            vp_oy = (ph - st.rt.color[0]->height * vp_sy) * 0.5f;
         }
 
         // (phones: the HUD at the screen corners, runtime/hle/hud_corners.c) UI in the box gets the window-wide viewport
@@ -10349,6 +10400,9 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
 // (device.c vk_frame_begin clears it)
 VkImageView g_vk_scene_view;
 float g_vk_scene_uv[4];
+
+// The image vk_present_draw shows for the presented texture b: the HUD clone in a frame with the scene's composite.
+const TexBackend *vk_present_source(const TexBackend *b) { return st_hud_alpha && g_hud_ok && g_hud.backend ? g_hud.backend : b; }
 
 // Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).
 void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {

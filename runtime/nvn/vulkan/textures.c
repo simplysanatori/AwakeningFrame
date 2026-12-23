@@ -191,6 +191,15 @@ void renderer_get_scale(float *sx, float *sy) { *sx = g_rs_x; *sy = g_rs_y; }
 void renderer_set_scale(float sx, float sy) { g_rs_x = sx; g_rs_y = sy; }
 void renderer_set_alloc_scale(float ax, float ay) { g_al_x = ax; g_al_y = ay; }
 void renderer_get_alloc_scale(float *ax, float *ay) { *ax = g_al_x; *ay = g_al_y; }
+// (VR mode) the UI's images - the window image, the presented textures and the HUD clone (exec.c g_hud) - have a scale of
+// their own, the same both ways: the HUD image's size whatever size the eyes are drawn at. 0: the frame's, as the rest.
+static float g_ui_scale;
+void renderer_set_ui_scale(float s) { g_ui_scale = s; }
+static bool tex_ui(const TexBackend *b) { return g_ui_scale > 0 && b->presented && b->scalable && !b->ao && !b->shadow; }
+bool renderer_texture_ui(NvnTexture *t) {
+    TexBackend *b = t ? (TexBackend *)t->backend : NULL;
+    return b && tex_ui(b);
+}
 // The tap scale of the ambient occlusion's own blurs: see metal.m renderer_ao_blur_scale.
 float renderer_ao_blur_scale(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
@@ -227,8 +236,12 @@ static bool tex_scalable(const NvnTexture *t) {
 }
 // The scale a scalable texture is allocated and drawn at: the ambient occlusion's own, else the frame's
 // (the AO: uniform, by the height's)
-static float tex_alloc_x(const TexBackend *b) { if (b->shadow) return output_scale_shadow(); return b->ao ? output_scale_ao(g_al_y) : g_al_x; }
-static float tex_alloc_y(const TexBackend *b) { if (b->shadow) return output_scale_shadow(); return b->ao ? output_scale_ao(g_al_y) : g_al_y; }
+static float tex_alloc(const TexBackend *b, float frame) {
+    if (b->shadow) return output_scale_shadow();
+    return b->ao ? output_scale_ao(g_al_y) : tex_ui(b) ? g_ui_scale : frame;
+}
+static float tex_alloc_x(const TexBackend *b) { return tex_alloc(b, g_al_x); }
+static float tex_alloc_y(const TexBackend *b) { return tex_alloc(b, g_al_y); }
 
 bool renderer_texture_first_write(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
@@ -258,7 +271,8 @@ bool renderer_texture_frame_fresh(NvnTexture *t) {
     // LARECOMP_NO_FRAME_CLEAR skips the clear only while the contents cover the whole target: below 1x a frame draws
     // into part of it, and the rest would show what an earlier frame left there (issue #205: the upper part flickered)
     // (Dynamic: the contents cover the whole target only at the factor 1 - its render scale is the allocation's)
-    if (g_vk.no_frame_clear && b->sx >= 1.0f && b->sy >= 1.0f && b->sx >= b->ax && b->sy >= b->ay) return false;
+    // (VR mode: the UI's images are cleared every frame, as they were at the eyes' scale)
+    if (g_vk.no_frame_clear && !tex_ui(b) && b->sx >= 1.0f && b->sy >= 1.0f && b->sx >= b->ax && b->sy >= b->ay) return false;
     b->frame_cleared = total_frames + 1;
     return true;
 }
@@ -401,8 +415,8 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     VkFmt mf = fmt_of(t->format);
     b->ax = b->scalable ? tex_alloc_x(b) : 1;
     b->ay = b->scalable ? tex_alloc_y(b) : 1;
-    b->sx = b->scalable ? (b->ao || b->shadow ? b->ax : g_rs_x) : 1;
-    b->sy = b->scalable ? (b->ao || b->shadow ? b->ay : g_rs_y) : 1;
+    b->sx = b->scalable ? (b->ao || b->shadow || tex_ui(b) ? b->ax : g_rs_x) : 1;
+    b->sy = b->scalable ? (b->ao || b->shadow || tex_ui(b) ? b->ay : g_rs_y) : 1;
     uint32_t tw = t->width ? t->width : 1, th = t->height ? t->height : 1;
     if (b->scalable) {
         tw = (uint32_t)lroundf(tw * b->ax); th = (uint32_t)lroundf(th * b->ay);
@@ -752,6 +766,7 @@ static TexBackend *tex_backend(NvnTexture *t) {
     if (b) {
         if (b->scalable && (b->ax != tex_alloc_x(b) || b->ay != tex_alloc_y(b))) {  // output resolution changed: reallocate
             destroy_image(b);
+            if (tex_ui(b)) b->mv_tw = false;  // (twinned before its first present: both eyes read the one UI image)
             create_image(t, b);
         }
         return b;
@@ -1000,7 +1015,7 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render) {
 void renderer_mark_gpu_owned(NvnTexture *t) {
     TexBackend *b = tex_backend(t);
     b->gpu_owned = true;
-    if (b->scalable && !b->ao && !b->shadow) { b->sx = g_rs_x; b->sy = g_rs_y; }
+    if (b->scalable && !b->ao && !b->shadow && !tex_ui(b)) { b->sx = g_rs_x; b->sy = g_rs_y; }
 }
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
 void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
@@ -1404,6 +1419,26 @@ VkImageView vk_dummy_color_view(uint32_t w, uint32_t h, uint32_t samples) {
         LOG("[vk] placeholder color attachment %ux%u (samples %u) for passes without one\n", w, h, samples);
     }
     return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, b->format, 0, 1, 0, 1, IDENTITY, VK_IMAGE_ASPECT_COLOR_BIT);
+}
+
+// (VR mode, exec.c begin_pass) the UI passes' depth: w x h, the format of the scene's depth in its place
+VkImageView vk_ui_depth_view(uint32_t w, uint32_t h, const TexBackend *like) {
+    static TexBackend b;
+    if (!b.image || b.width != w || b.height != h || b.format != like->format) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = like->format,
+                                .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VkImage img;
+        VmaAllocation mem;
+        if (vmaCreateImage(g_vk.vma, &ci, &ai, &img, &mem, NULL) != VK_SUCCESS) return VK_NULL_HANDLE;
+        if (b.image) { views_forget(&b); defer((Dead){.img = b.image, .mem = b.mem}); }
+        vk_image_init_layout(vk_upload_cmd(), img, like->aspect);
+        b = (TexBackend){.image = img, .mem = mem, .format = like->format, .base_type = VK_IMAGE_VIEW_TYPE_2D, .width = w, .height = h,
+                         .depth = 1, .layers = 1, .levels = 1, .samples = 1, .aspect = like->aspect, .gpu_owned = true};
+        LOG("[stereo] the UI's own depth %ux%u\n", w, h);
+    }
+    return vk_image_view(&b, VK_IMAGE_VIEW_TYPE_2D, b.format, 0, 1, 0, 1, IDENTITY, b.aspect);
 }
 
 // ================================================================== samplers

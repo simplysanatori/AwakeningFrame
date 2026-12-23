@@ -1972,6 +1972,19 @@ static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
     return made;
 }
 
+// LARECOMP_VR_UI_SCALE (VR mode): the scale of the game's 1920x1080 UI image, whatever size the eyes are drawn at.
+// Default: the HUD image's size (1920x1080 on a 1920x1080 HUD image). 0: the eyes' scale, as before.
+static float vr_ui_scale(double hud) {
+    static float f = -1;
+    if (f < 0) {
+        const char *e = getenv("LARECOMP_VR_UI_SCALE");
+        f = e && *e ? fminf(fmaxf((float)atof(e), 0), 2) : (float)hud;
+        if (f > 0) LOG("[stereo] the game's UI is drawn at %.2fx, the same at every eye size (LARECOMP_VR_UI_SCALE)\n", f);
+        else LOG("[stereo] the game's UI is drawn at the eyes' scale (LARECOMP_VR_UI_SCALE=0)\n");
+    }
+    return f;
+}
+
 // The GPU side of a present (the render thread when it's on, rqueue.c): the present pass, the overlay, shots.
 // frame: the number of this present (the game thread's frame when it was queued).
 void backend_present_now(NvnTexture *t, uint64_t frame) {
@@ -2055,13 +2068,16 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         // interiors / dungeons: their 16:9 centre, or the part inside a room wider than one screen
         extern void widescreen_present_crop(uint64_t, double, float *, double *, double *, double *, double *);
         float crop[4];  // uv origin and size
+        float ui = 0;   // (VR mode) the UI images' own scale
         widescreen_present_crop(frame, shape, crop, &vx, &vy, &vw, &vh);
         {   // (VR mode, stereo executor) the scalable targets at the eye's size (each eye renders the scene
             // into its twins: anisotropic scale for a square eye); the window image keeps the HUD, drawn by the game in
-            // a centred 16:9 box (exec.c, the uniform part of the scale): that box fills the HUD image
+            // a centred 16:9 box (exec.c, the uniform part of the scale): that box fills the HUD image. The window image
+            // and the HUD clone are that box alone, at the HUD image's size and not the eyes' (textures.c tex_ui)
             extern bool stereo_eye_size(uint32_t *w, uint32_t *h);
             uint32_t ew, eh;
             if (stereo_eye_size(&ew, &eh) && t->width && t->height) {
+                ui = vr_ui_scale(dw / t->width);
                 os.sx = os.ax = sx = (double)ew / t->width;
                 os.sy = os.ay = sy = (double)eh / t->height;
                 double u = fmin(sx, sy);
@@ -2082,6 +2098,9 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
                     os.sx = sx = os.ax * f, os.sy = sy = os.ay * f;
                 }
                 crop[2] = (float)(u / os.ax), crop[3] = (float)(u / os.ay);  // (of the allocation: the present takes the drawn part)
+                extern const TexBackend *vk_present_source(const TexBackend *b);
+                const TexBackend *ps = vk_present_source(b);
+                if (ui > 0 && ps->ax == ui && ps->ay == ui) crop[2] = crop[3] = 1;  // (an image with the UI's own scale is the box)
                 crop[0] = (1 - crop[2]) * 0.5f, crop[1] = (1 - crop[3]) * 0.5f;
                 vx = vy = 0, vw = dw, vh = dh, shape = 16.0 / 9.0;
                 static uint32_t lw, lh;
@@ -2103,6 +2122,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         extern void renderer_set_alloc_scale(float ax, float ay);
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);
         renderer_set_scale((float)sx, (float)sy);
+        extern void renderer_set_ui_scale(float s);
+        renderer_set_ui_scale(ui);
         pp_mark(PP_SCALE);
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
