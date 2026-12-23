@@ -672,7 +672,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
                 for (int i = 0; i < 2; i++)
                     pv[i] = (XrCompositionLayerProjectionView){
                         .type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, .pose = s->views[i].pose, .fov = s->views[i].fov,
-                        .subImage = {bc->sc, {{0, 0}, {(int32_t)bc->w, (int32_t)bc->h}}, 0}};
+                        .subImage = {bc->sc, {{0, 0}, {XR_BLACK_S, XR_BLACK_S}}, 0}};
                 proj.space = s->space;
                 proj.viewCount = 2;
                 proj.views = pv;

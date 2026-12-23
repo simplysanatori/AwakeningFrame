@@ -18,10 +18,16 @@
 #define BEAM_W 32
 #define BEAM_H 512
 #define DOT_S 64
+#define BLACK_S XR_BLACK_S
+#define BLACK_EDGE 8
+#define ATLAS_W 128  // (black, 4 clear, the beam, 4 clear, the dot)
+#define ATLAS_H BEAM_H
+#define BEAM_X 28
+#define DOT_X 64
 
 static struct {
-    bool ready;
-    XrChain beam, dot;
+    bool ready, black;  // the laser's images are there / the black one is
+    XrChain sc;
     XrPointerPose pose;  // (XR thread)
 } P;
 
@@ -58,7 +64,7 @@ static void draw_beam(uint8_t *img, bool bgra) {
             float prof = across >= 1 ? 0 : (1 - across) * (1 - across) * (3 - 2 * (1 - across)) * 0.6f + (1 - across) * 0.4f;
             float k = powf(across < 1 ? 1 - across : 0, 2.5f);
             float c[3] = {mixf(edge[0], core[0], k), mixf(edge[1], core[1], k), mixf(edge[2], core[2], k)};
-            put(img + 4 * (y * BEAM_W + x), bgra, c, prof * fade);
+            put(img + 4 * (y * ATLAS_W + x), bgra, c, prof * fade);
         }
     }
 }
@@ -78,7 +84,7 @@ static void draw_dot(uint8_t *img, bool bgra) {
             float a = fill + outline * (1 - fill);
             float o[3];
             for (int i = 0; i < 3; i++) o[i] = a > 0 ? (c[i] * fill + dark[i] * outline * (1 - fill)) / a : 0;
-            put(img + 4 * (y * DOT_S + x), bgra, o, a);
+            put(img + 4 * (y * ATLAS_W + x), bgra, o, a);
         }
 }
 
@@ -150,52 +156,42 @@ out:
     return ok;
 }
 
-// Black Frame Insertion's dark refresh: an opaque black image (alpha 1), BLACK_S square, one swapchain for both eyes.
+// Black Frame Insertion's dark refresh: an opaque black image (alpha 1), BLACK_S square, for both eyes.
 // With the SteamVR back end the projection layer is the scene's submit; a refresh without one leaves the compositor to
 // show whatever it has behind the app (Azahar for Frame met that with quads: its fix keeps the layer list's shape).
-// Made for every session: one tiny swapchain, whether or not the setting is ever turned on.
-#define BLACK_S 16
-static XrChain g_black;
-static bool g_black_ok;
-static void black_create(void) {
-    if (!xr_chain_create(&g_black, "black", BLACK_S, BLACK_S)) {
-        LOG("[xr] black frame insertion: the black image could not be made (dark refreshes have no projection layer)\n");
-        return;
-    }
-    uint8_t px[BLACK_S * BLACK_S * 4];
-    for (int i = 0; i < BLACK_S * BLACK_S; i++) px[4 * i] = px[4 * i + 1] = px[4 * i + 2] = 0, px[4 * i + 3] = 255;
-    g_black_ok = upload(&g_black, px);
-    if (!g_black_ok) LOG("[xr] black frame insertion: the black image could not be filled (dark refreshes have no projection layer)\n");
-}
-const XrChain *xr_black_chain(void) { return g_black_ok ? &g_black : NULL; }
+// Made for every session, whether or not the setting is ever turned on.
+const XrChain *xr_black_chain(void) { return P.black ? &P.sc : NULL; }
 
+// The three images are parts of one: the runtime gives a session few swapchains (xr_chain_plan.h). Black at the top left
+// (its layer's rect starts at 0,0, as an image of its own), with black around it; the beam and the dot between clear
+// columns, so a filter reaching past an image's edge finds what an edge of its own would have given it. The beam's ends
+// are the whole image's.
 bool xr_pointer_create(void) {
-    black_create();
-    if (getenv("LARECOMP_XR_LASER") && !atoi(getenv("LARECOMP_XR_LASER"))) {
-        LOG("[xr] menu laser: off (LARECOMP_XR_LASER=0; the controller still clicks)\n");
+    uint64_t t0 = plat_now_ns();
+    bool laser = !getenv("LARECOMP_XR_LASER") || atoi(getenv("LARECOMP_XR_LASER"));
+    if (!laser) LOG("[xr] menu laser: off (LARECOMP_XR_LASER=0; the controller still clicks)\n");
+    uint8_t *px = calloc(ATLAS_W * ATLAS_H, 4);
+    if (px && xr_chain_create(&P.sc, "black and laser", ATLAS_W, ATLAS_H)) {
+        bool bgra = P.sc.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+        for (int y = 0; y < BLACK_S + BLACK_EDGE; y++)
+            for (int x = 0; x < BLACK_S + BLACK_EDGE; x++) px[4 * (y * ATLAS_W + x) + 3] = 255;
+        if (laser) draw_beam(px + 4 * BEAM_X, bgra), draw_dot(px + 4 * DOT_X, bgra);
+        P.black = upload(&P.sc, px), P.ready = P.black && laser;
+    }
+    free(px);
+    if (!P.black) {
+        xr_chain_destroy(&P.sc);
+        LOG("[xr] the small images could not be made: no menu laser (the controller still clicks), and Black Frame Insertion's dark refreshes have no projection layer\n");
         return false;
     }
-    uint64_t t0 = plat_now_ns();
-    if (!xr_chain_create(&P.beam, "laser beam", BEAM_W, BEAM_H) || !xr_chain_create(&P.dot, "laser dot", DOT_S, DOT_S)) goto fail;
-    bool bgra = P.beam.fmt == VK_FORMAT_B8G8R8A8_SRGB;
-    uint8_t *beam = malloc(BEAM_W * BEAM_H * 4), *dot = malloc(DOT_S * DOT_S * 4);
-    draw_beam(beam, bgra), draw_dot(dot, bgra);
-    bool ok = upload(&P.beam, beam) && upload(&P.dot, dot);
-    free(beam), free(dot);
-    if (!ok) goto fail;
-    P.ready = true;
-    LOG("[xr] menu laser: beam %dx%d and dot %dx%d drawn once (%.1f ms)\n", BEAM_W, BEAM_H, DOT_S, DOT_S, (plat_now_ns() - t0) / 1e6);
-    return true;
-fail:
-    LOG("[xr] menu laser: its images could not be made: no beam or dot (the controller still clicks)\n");
-    return false;
+    LOG("[xr] black %dx%d%s in one image of %dx%d, drawn once (%.1f ms)\n", BLACK_S, BLACK_S, laser ? ", the menu laser's beam and dot" : "", ATLAS_W, ATLAS_H,
+        (plat_now_ns() - t0) / 1e6);
+    return P.ready;
 }
 
 void xr_pointer_destroy(void) {
-    XrChain *cs[] = {&P.beam, &P.dot, &g_black};
-    g_black_ok = false;
-    for (int k = 0; k < 3; k++) xr_chain_destroy(cs[k]);
-    P.ready = false;
+    xr_chain_destroy(&P.sc);
+    P.ready = P.black = false;
 }
 
 void xr_pointer_set(const XrPointerPose *p) { P.pose = *p; }
@@ -246,7 +242,7 @@ uint32_t xr_pointer_layers(XrCompositionLayerQuad out[2]) {
     V3 mid = mul(add(o, end), 0.5f);
     V3 x = norm(cross(d, norm(sub(head, mid))));
     out[0] = base;
-    out[0].subImage = (XrSwapchainSubImage){P.beam.sc, {{0, 0}, {BEAM_W, BEAM_H}}, 0};
+    out[0].subImage = (XrSwapchainSubImage){P.sc.sc, {{BEAM_X, 0}, {BEAM_W, BEAM_H}}, 0};
     out[0].pose = (XrPosef){basis_quat(x, d, cross(x, d)), {mid.x, mid.y, mid.z}};
     out[0].size = (XrExtent2Df){far_w, p->length};
     // the dot, facing the head, sized to stay readable with distance; it swells with p->swell (0..1)
@@ -254,7 +250,7 @@ uint32_t xr_pointer_layers(XrCompositionLayerQuad out[2]) {
     V3 n = norm(sub(head, end));
     V3 u = norm(cross(fabsf(n.y) < 0.9f ? (V3){0, 1, 0} : (V3){1, 0, 0}, n));
     out[1] = base;
-    out[1].subImage = (XrSwapchainSubImage){P.dot.sc, {{0, 0}, {DOT_S, DOT_S}}, 0};
+    out[1].subImage = (XrSwapchainSubImage){P.sc.sc, {{DOT_X, 0}, {DOT_S, DOT_S}}, 0};
     out[1].pose = (XrPosef){basis_quat(u, cross(n, u), n), {end.x, end.y, end.z}};
     out[1].size = (XrExtent2Df){2 * r, 2 * r};
     return p->dot ? 2 : 1;

@@ -15,6 +15,7 @@ bool xr_pointer_create(void);   // false: no layers (LARECOMP_XR_LASER=0, or the
 void xr_pointer_destroy(void);
 void xr_pointer_set(const XrPointerPose *p);       // (XR thread)
 uint32_t xr_pointer_layers(XrCompositionLayerQuad out[2]);  // (XR thread) 0..2 layers to show this refresh
-// Black Frame Insertion's dark refresh (xr_loop.c end_frame, LARECOMP_XR_BFI_DARK=black): a small opaque black image,
-// made once with the laser's, shown as the projection layer so every refresh has one. NULL: none (failed).
+// Black Frame Insertion's dark refresh (xr_loop.c end_frame, LARECOMP_XR_BFI_DARK=black): the top left XR_BLACK_S square
+// of this image is opaque black, shown as the projection layer so every refresh has one. NULL: none (failed).
+#define XR_BLACK_S 16
 const XrChain *xr_black_chain(void);
