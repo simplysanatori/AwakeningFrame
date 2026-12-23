@@ -1490,6 +1490,14 @@ VkSampler vk_sampler(NvnSamplerDesc *d) {
     if (d->compare_mode) {
         si.compareEnable = VK_TRUE;
         si.compareOp = getenv("LARECOMP_NO_SHADOW") ? VK_COMPARE_OP_ALWAYS : compare_op(d->compare_func);
+        static int past = -1;
+        if (past < 0) past = !(getenv("LARECOMP_VR_SHADOW_PAST") && atoi(getenv("LARECOMP_VR_SHADOW_PAST")) == 0);
+        // (VR) the shadow map holds about 47 units round Link and the table shows more: past its edge no shadow, not its
+        // last row drawn out over the ground in dark stripes (LARECOMP_VR_SHADOW_PAST=0: as it was)
+        if (past && stereo_active() && !border && (d->compare_func == 2 || d->compare_func == 4)) {
+            si.addressModeU = si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+            si.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        }
     }
     VkSamplerCustomBorderColorCreateInfoEXT cb = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
     if (border) {
