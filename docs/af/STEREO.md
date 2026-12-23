@@ -534,8 +534,11 @@ parts of one of 128 x 512 (`xr_pointer.c`). What there is:
 | 120 Hz, game at 60 | 7 | 11 | 13 |
 | 90 Hz, game at 60 | 10 | 11, no third pair | 18 wanted |
 | 90 Hz, game at 30 | 9 | 15 | 17 wanted |
-| 90 Hz, 60 then 30 or 30 then 60 in one session | 12 | 15 | 24 wanted |
+| 90 Hz, 60 then 30 or 30 then 60 in one session | 12, or 13 | 15 | 24 wanted |
 | 120 Hz, game at 30 | 11 | 15, one pair with 1 in-between of 3 | 21 wanted |
+
+13 is when a set at 30 comes to use the third pair, which then gets its second in-between. All three pairs with three
+in-betweens each, the most there can be with both eyes in one, are 16.
 
 - Each eye is drawn through a 2D view of its own layer (`XrEyeTarget.view`, `.layer` for barriers), at 0,0 of an image of the
   size it always had, so the present, the edge pass and the redraws are the same as with an image an eye, nothing bleeds
