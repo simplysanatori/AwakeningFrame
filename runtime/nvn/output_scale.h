@@ -56,8 +56,8 @@ void output_scale_note_sum(double ms);
 // factor (<= 1) the eyes are drawn at inside eye images `eye_w` pixels wide, from the game's GPU time per game frame
 // (game_ms, < 0: unknown) against budget_ms. Called once per game frame (between frames: no frame mixes two factors).
 // in: where the GPU's clock is known (vr_fit.h), else NULL: whether this frame counts (not in a level load), a new level began,
-// and the narrowest the eyes may get (pixels; 0: LARECOMP_VR_DYNRES_MIN alone)
-typedef struct { bool counts, new_level; double least; } VrWidthIn;
+// a world is on screen (none: never wider), and the narrowest the eyes may get (pixels; 0: LARECOMP_VR_DYNRES_MIN alone)
+typedef struct { bool counts, new_level, world; double least; } VrWidthIn;
 double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsigned eye_w, const VrWidthIn *in);
 bool vr_headroom(void);  // (doubling lane) the VR dynres budget leaves the compositor headroom: LARECOMP_VR_HEADROOM
 // (the VR tab's Dynamic Resolution row, runtime/vr_settings.c) on / off while the game runs

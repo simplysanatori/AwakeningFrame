@@ -1341,7 +1341,7 @@ double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsi
         if (now - t0 >= 0.5) {
             t0 = now;
             if (nwin >= 4) {
-                double G = vr_window_ms(win, nwin), np = vr_width_next(&w, now, G, budget_ms, p, lo, pmax);
+                double G = vr_window_ms(win, nwin), np = vr_width_next(&w, now, G, budget_ms, p, lo, pmax, in->world);
                 if (np != p) {
                     LOG("[vrdyn] %.0f -> %.0f px (game GPU %.1f ms per frame at %.0f, budget %.1f, at least %.0f px)\n", p, np, G, p, budget_ms, lo);
                     p = np, last_change = now;

@@ -377,7 +377,7 @@ double inbetween_dynres_ms(double ms) {
 // (device.c) what else dynamic resolution goes by where the GPU's clock is known (vr_fit.h); false: not here
 bool inbetween_width_in(VrWidthIn *in) {
     if (!fit_on()) return false;
-    *in = (VrWidthIn){.counts = S.settled, .new_level = S.new_level, .least = S.engaged ? IB_LEAST_WIDTH_FIT : 0};
+    *in = (VrWidthIn){.counts = S.settled, .new_level = S.new_level, .world = S.settle.scene != 0, .least = S.engaged ? IB_LEAST_WIDTH_FIT : 0};
     S.new_level = false;
     return true;
 }

@@ -39,6 +39,7 @@ static inline double vr_window_ms(const double *ms, int n) {
 
 // ---- the eyes' width
 #define VR_WIDTH_STEP 32
+#define VR_WIDTH_UP 4
 // A frame that takes G ms with eyes `from` pixels wide: its time at `to`. 70% of it counts as fixed, 30% as area: on the
 // Frame Mabe Village takes 8.5, 9.2, 9.4 and 10.7 ms at 1152, 1344, 1376 and 1680 px, the forest 8.1, 8.7, 8.8 and 10.3 at
 // 1184, 1344, 1376 and 1680.
@@ -53,36 +54,37 @@ static inline double vr_width_for(double G, double p, double ms) {
 typedef struct {
     unsigned over;          // the last half seconds over the budget, a bit each
     int under;              // those in a row with room for wider eyes
-    double changed, raised; // when the width last changed / went up and may prove too much yet (s; 0: no such)
+    double raised;          // when the width went up, while it may prove too much yet (s; 0: not so)
     double wait, hold;      // no going up until then, and how long that was (s): it went up and that was too much
 } VrWidth;
 
 // The eyes' width for the next half second: G the last one's GPU time a game frame (vr_window_ms) at width p, lo .. hi what
 // it may be. Down when 2 of the last 3 were over the budget, to where the time is predicted at 92% of it. Up to the same
-// place, all the way at once, when that is two steps or more for a second (step by step a heavy corner would leave the
-// eyes soft for most of a minute). Where going up proves too much within 5 s it stays down for 10 s, the next time 20, 40, 60; a new
+// place, all the way at once, when that is two steps or more for VR_WIDTH_UP half seconds (step by step a heavy corner would
+// leave the eyes soft for most of a minute; a level's fade-out is light too and lasts one second). world: false while no
+// world is on screen, a long load or a menu: never up then. Where going up proves too much within 5 s it stays down for 10 s, the next time 20, 40, 60; a new
 // level starts with none of that (vr_width_level).
 static inline void vr_width_level(VrWidth *w) { w->over = 0, w->under = 0, w->raised = w->wait = w->hold = 0; }
-static inline double vr_width_next(VrWidth *w, double now, double G, double budget, double p, double lo, double hi) {
+static inline double vr_width_next(VrWidth *w, double now, double G, double budget, double p, double lo, double hi, bool world) {
     double np = p;
     if (lo > hi) lo = hi;
     if (p < lo || p > hi) {  // (the limits moved: the in-between frames' floor)
-        w->over = 0, w->under = 0, w->changed = now;
+        w->over = 0, w->under = 0;
         return p < lo ? lo : hi;
     }
     if (w->raised > 0 && now - w->raised >= 5) w->raised = w->hold = 0;  // (it held)
     w->over = (w->over << 1 | (G > budget)) & 7;
     int over = (w->over & 1) + (w->over >> 1 & 1) + (w->over >> 2 & 1);
     double fit = fmin(vr_width_for(G, p, 0.92 * budget), hi);
-    w->under = fit >= p + 2 * VR_WIDTH_STEP || (fit > p && fit == hi) ? w->under + 1 : 0;
+    w->under = world && (fit >= p + 2 * VR_WIDTH_STEP || (fit > p && fit == hi)) ? w->under + 1 : 0;
     if (over >= 2 && p > lo) {
         np = fmax(lo, fmin(vr_width_for(G, p, 0.92 * budget), p - VR_WIDTH_STEP));
         if (w->raised > 0) {
             w->hold = w->hold > 0 ? fmin(60, w->hold * 2) : 10;
             w->wait = now + w->hold, w->raised = 0;
         }
-    } else if (w->under >= 2 && now - w->changed >= 1 && now >= w->wait) w->raised = now, np = fit;
-    if (np != p) w->over = 0, w->under = 0, w->changed = now;
+    } else if (w->under >= VR_WIDTH_UP && now >= w->wait) w->raised = now, np = fit;
+    if (np != p) w->over = 0, w->under = 0;
     return np;
 }
 

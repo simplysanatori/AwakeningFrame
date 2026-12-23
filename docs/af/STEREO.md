@@ -460,8 +460,8 @@ macOS and Android, both decide as above and as in PASSES.md. `LARECOMP_VR_FIT=0`
   (90 Hz, the game at 60) the frames are read as 2 and 16 ms in turn, and the plain median took one or the other.
 - **The width.** 70% of a frame counts as fixed, 30% as area. Mabe Village takes 8.5, 9.2, 9.4 and 10.7 ms at 1152, 1344, 1376
   and 1680 px (0.3.0, simulated headset, steady frames, no in-betweens): less than half the pixels saves a fifth. Down when 2 of
-  the last 3 half seconds were over the budget, to 92% of it; up to the same place in one go after a second with room for two
-  steps or more (it was 32 px every 3 s). Where going up was too much within 5 s it waits 10 s, then 20, 40, 60, until the next level.
+  the last 3 half seconds were over the budget, to 92% of it; up to the same place in one go after two seconds with room for
+  two steps or more (it was 32 px every 3 s; a level's fade-out is light too and lasts one second), never without the world on screen. Where going up was too much within 5 s it waits 10 s, then 20, 40, 60, until the next level.
 - **The least width** while in-betweens are made is 1400 px: the rule counts on it and dynamic resolution keeps to it.
   Stepped aside it is `LARECOMP_VR_DYNRES_MIN` (1152) again.
 - **Stepping aside** takes a second when the estimate is over the time by more than a twentieth, two when by less.

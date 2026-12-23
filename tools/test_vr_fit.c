@@ -17,7 +17,7 @@ static double at(Scene s, double p) { return s.a + s.b * p * p / 1e6; }
 static double run(VrWidth *w, double *now, double p, Scene s, double budget, double lo, double hi, double secs, int *changes) {
     for (double end = *now + secs; *now < end;) {
         *now += 0.5;
-        double np = vr_width_next(w, *now, at(s, p), budget, p, lo, hi);
+        double np = vr_width_next(w, *now, at(s, p), budget, p, lo, hi, true);
         if (np != p && changes) ++*changes;
         p = np;
     }
@@ -55,8 +55,14 @@ int main(void) {
     check(n == 1 && at(forest, p) < B && at(forest, p) > 0.85 * B, "too heavy: down once, to where it fits and not much further, within a second");
     n = 0, p = run(&w, &now, p, forest, B, lo, hi, 30, &n);
     check(n == 0, "and stays there");
-    n = 0, p = run(&w, &now, p, house, B, lo, hi, 1.5, &n);
-    check(p == hi && n == 1, "a light room: back to the full width within 1.5 s, at once");
+    const Scene fade = {2.5, 1.0};
+    double before = p;
+    n = 0, p = run(&w, &now, p, fade, B, lo, hi, 1.5, &n);
+    for (int i = 0; i < 10; i++) now += 0.5, p = vr_width_next(&w, now, 1.5, B, p, lo, hi, false);  // (a load too long to be left out)
+    p = run(&w, &now, p, forest, B, lo, hi, 5, &n);
+    check(n == 0 && p == before, "a light second, a load, the next heavy place: the width stays");
+    n = 0, p = run(&w, &now, p, house, B, lo, hi, 2, &n);
+    check(p == hi && n == 1, "a light room: back to the full width within two seconds, at once");
     n = 0, p = run(&w, &now, 1184, cave, B, lo, hi, 3, &n);
     check(p > 1500 && n <= 2 && at(cave, p) < 0.95 * B, "a room in between: up as far as it is predicted to fit");
     n = 0, p = run(&w, &now, p, cave, B, lo, hi, 60, &n);
@@ -74,11 +80,11 @@ int main(void) {
     p = run(&w, &now, 1152, steep, 9.61, 1024, hi, 60, &n);
     check(n <= 6 && at(steep, p) <= 9.61, "steeper than predicted: few changes in a minute");
     w = (VrWidth){0}, now = 100, n = 0, p = 1152;
-    for (int i = 0; i < 60; i++) p = run(&w, &now, p, i & 1 ? house : mabe, B, lo, hi, 1, &n);  // (a load each second: the worst case)
-    printf("     %d changes in a minute of scenes that swap every second\n", n);
-    check(n <= 16, "scenes that swap every second: it goes up less and less often");
+    for (int i = 0; i < 20; i++) p = run(&w, &now, p, i & 1 ? house : mabe, B, lo, hi, 3, &n);  // (light and heavy in turn, the worst case)
+    printf("     %d changes in a minute of scenes that swap every 3 s\n", n);
+    check(n > 0 && n <= 8, "scenes that swap every 3 s: it goes up less and less often");
     vr_width_level(&w), n = 0;
-    p = run(&w, &now, p, house, B, lo, hi, 1.5, &n);
+    p = run(&w, &now, p, house, B, lo, hi, 2, &n);
     check(p == hi, "a new level starts afresh");
 
     // the in-between frames' rule
