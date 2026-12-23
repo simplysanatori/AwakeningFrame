@@ -133,10 +133,11 @@ The savings (all VR only, flat unchanged; on by default: the alias, the lazy cop
   checks, and the frames that present the texture itself (warps, loading) are not covered.
 
 - `LARECOMP_VR_COPY_LAZY` (on; `0` off): the scene -> RGBA16F copy (both eyes, full size) waits. A draw, dispatch or copy that
-  reads it gets it first, and so does a write to the scene image after it; the scene's whole clear at the next frame's
-  start drops it. Over a tour of 16 places it is read in the frame it was made in or not at all: in most dungeon rooms,
-  nowhere on the overworld. A read after a drop would find an older picture: it is logged (`a scene copy that was
-  left out has been read`) and ends the saving for the session.
+  reads it gets it first, and so does a write to the scene image after it; that image's next whole clear drops it. The
+  game takes two scene images in turn, so that clear comes two frames on and two copies can wait. In Mabe every copy is
+  left out; in Tail Cave 04B the draws that read it also write the scene, so it is made as before. A read after a
+  drop would find an older picture: it is logged (`a scene copy that was left out has been read`) and ends the saving
+  for the session. `[diet] scene copies:` counts them, every 300.
 - `LARECOMP_VR_WATER_LAZY` (on; `0` off): the 704 x 396 passes are what is seen through water (water's shaders in the eyes' colour
   pass are their only readers). While no draw has read them for 30 frames their draws are left out; the clears stay. The
   first frame with water again shows the cleared image in it. Water nobody sees does not count (Mabe has some in its lists), and a draw

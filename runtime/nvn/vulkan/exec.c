@@ -3417,37 +3417,64 @@ static void alias_copy(CopyAlias *a, VkImageAspectFlags aspects, const char *why
 typedef struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; } TexRefRec;
 // (LARECOMP_VR_COPY_LAZY) the scene's copy into the RGBA16F texture some dungeon effects read, made every frame (both eyes, full size)
 // and outdoors never read: it waits until something reads the destination, or writes the source, and is dropped when the source is
-// cleared whole (the next frame's start) or the destination written whole. Every read seen is in the copy's own frame
-// (LARECOMP_COPY_READERS); one after a drop would find an older picture: it is logged and ends this saving.
-static struct { TexRefRec s, d; uint64_t flags; NvnTexture *src, *dst, *lost; bool off; uint64_t made, dropped; } lazy;
+// cleared whole (its next frame's start) or the destination written whole. The game has two scene images it takes in turn, each with
+// a copy of its own: a slot for each. Every read seen is in the copy's own frame (LARECOMP_COPY_READERS); one after a drop would find an
+// older picture: it is logged and ends this saving.
+typedef struct { TexRefRec s, d; uint64_t flags; NvnTexture *src, *dst, *lost; } LazyCopy;  // src and dst: it waits; lost: dst, once dropped
+static struct { LazyCopy c[3]; int n; bool off; uint64_t read, forced, dropped; } lazy;  // n: slots in use (waiting or lost)
 static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags);
-static void lazy_drop(void) {
-    lazy.lost = lazy.dst, lazy.src = lazy.dst = NULL, lazy.dropped++;
-    if (lazy.dropped % 3000 == 0) LOG("[diet] scene copies: %llu left out, %llu made when read\n", (unsigned long long)lazy.dropped, (unsigned long long)lazy.made);
+// (the game gives every copy a view: the texture as it is, unless a level, a layer or another format is set)
+static bool view_plain(const NvnTextureView *v, const NvnTexture *t) {
+    return !((v->setmask & 1) && v->base_level) && !((v->setmask & 2) && v->min_layer) && !((v->setmask & 4) && v->format != t->format);
 }
-static void lazy_make(void) {
-    TexRefRec s = lazy.s, d = lazy.d;
-    lazy.src = lazy.dst = lazy.lost = NULL, lazy.made++;
+static bool region_whole(const int32_t *r, const NvnTexture *t) {  // (x, y, z, w, h, d; no size: all of it)
+    return !r[0] && !r[1] && !r[2] && (r[3] <= 0 || r[4] <= 0 || ((uint32_t)r[3] >= t->width && (uint32_t)r[4] >= t->height));
+}
+static void lazy_log(void) {  // (the first, then every 300: a run of a few seconds shows whether the saving works)
+    uint64_t n = lazy.dropped + lazy.read + lazy.forced;
+    if (n == 1 || n % 300 == 0) LOG("[diet] scene copies: %llu left out, %llu made for a read, %llu made before a write (frame %llu)\n",
+        (unsigned long long)lazy.dropped, (unsigned long long)lazy.read, (unsigned long long)lazy.forced, (unsigned long long)renderer_exec_frame());
+}
+static void lazy_free(int i) { lazy.c[i] = lazy.c[--lazy.n]; }
+static void lazy_drop(int i) {
+    LazyCopy *c = &lazy.c[i];
+    c->lost = c->dst, c->src = c->dst = NULL, lazy.dropped++, lazy_log();
+}
+static void lazy_make(int i, uint64_t *why) {
+    LazyCopy c = lazy.c[i];
+    lazy_free(i);  // (first: the copy asks about its own textures)
+    ++*why;
     vk_end_pass();
     st.rt_dirty = true;
     int was = vk_eye_layer;
-    for (int l = 0; l < 2; l++) vk_eye_layer = l, copy_texture(&s, &d, lazy.flags);
+    for (int l = 0; l < 2; l++) vk_eye_layer = l, copy_texture(&c.s, &c.d, c.flags);
     vk_eye_layer = was;
+    lazy_log();
 }
-static void lazy_read(NvnTexture *t) {
-    if (!t) return;
-    if (t == lazy.dst) { lazy_make(); return; }
-    if (t == lazy.lost && !lazy.off) {
-        lazy.off = true;
-        LOG("[diet] a scene copy that was left out has been read (frame %llu): they are all made from now on\n", (unsigned long long)renderer_exec_frame());
+static void lazy_read(const NvnTexture *t) {
+    for (int i = 0; t && i < lazy.n; i++) {
+        if (t == lazy.c[i].dst) { lazy_make(i, &lazy.read); return; }
+        if (t == lazy.c[i].lost) {
+            lazy_free(i), lazy.off = true;
+            LOG("[diet] a scene copy that was left out has been read (frame %llu): they are all made from now on\n", (unsigned long long)renderer_exec_frame());
+            return;
+        }
     }
 }
-static void lazy_write(NvnTexture *t, bool whole) {
-    if (!t) return;
-    if (whole && t == lazy.lost) lazy.lost = NULL;
-    if (!lazy.dst || (t != lazy.src && t != lazy.dst)) return;
-    if (!whole) lazy_make();
-    else { bool d = t == lazy.dst; lazy_drop(); if (d) lazy.lost = NULL; }
+static void lazy_write(const NvnTexture *t, bool whole) {
+    for (int i = lazy.n - 1; t && i >= 0; i--) {
+        LazyCopy *c = &lazy.c[i];
+        if (t == c->lost) { if (whole) lazy_free(i); }
+        else if (t == c->src || t == c->dst) {
+            bool d = t == c->dst;
+            if (!whole) { lazy_make(i, &lazy.forced); continue; }
+            lazy_drop(i);
+            if (d) lazy_free(i);
+        }
+    }
+}
+static void lazy_gone(const NvnTexture *t) {  // t is destroyed
+    for (int i = lazy.n - 1; i >= 0; i--) if (t == lazy.c[i].src || t == lazy.c[i].dst || t == lazy.c[i].lost) lazy_free(i);
 }
 
 // t is about to be written; full: the aspects of it the write overwrites whole (0: unknown / partial)
@@ -3525,10 +3552,9 @@ static bool alias_make(NvnTexture *src, NvnTexture *dst, TexBackend *s, TexBacke
 void vk_alias_texture_destroyed(NvnTexture *t) {
     vk_pclr_texture_destroyed(t);
     if (naliases) alias_before_write(t, 0, "freed");
-    if (t == lazy.src || t == lazy.dst) lazy.src = lazy.dst = NULL;
-    if (t == lazy.lost) lazy.lost = NULL;
+    lazy_gone(t);
 }
-void vk_alias_reset(void) { naliases = 0, lazy.src = lazy.dst = lazy.lost = NULL; }  // (reboot: every texture goes)
+void vk_alias_reset(void) { naliases = 0, lazy.n = 0; }  // (reboot: every texture goes)
 
 // (renderer_stats, once per stats interval) copies made aliases / renamed / partly or fully copied later
 void vk_alias_stats(void) {
@@ -3544,7 +3570,7 @@ static int sc_mark;  // (this draw writes the snow's stencil marks: snow_cover_c
 
 // draws: attachments written (or a destination bound at all) end the aliases involved
 static void alias_draw_check(void) {
-    if (lazy.dst) for (int i = 0; i < st.rt.ncolor; i++) lazy_write(st.rt.color[i], false);
+    for (int i = 0; lazy.n && i < st.rt.ncolor; i++) lazy_write(st.rt.color[i], false);
     if (!naliases) return;
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i]) alias_before_write(st.rt.color[i], 0, "color target");
@@ -3565,7 +3591,7 @@ static void resolve_feedback(Prog *pr) {
     for (int sg = 0; sg < 2; sg++)
         for (int i = 0; i < infos[sg]->ntex; i++) {
             NvnTexture *t = shader_texture_object(sg, &infos[sg]->tex[i]);
-            if (t == lazy.dst || t == lazy.lost) lazy_read(t);
+            if (lazy.n) lazy_read(t);
             if (!is_attachment(t)) continue;
             bool have = false;
             for (int k = 0; k < nfeedback; k++) have |= feedback_tex[k] == t;
@@ -7320,7 +7346,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
     st_cs_stores = cp->si->uses_gmem_store;
     for (int i = 0; i < cp->si->ntex && npclr; i++) pclr_flush_tex(shader_texture_object(5, &cp->si->tex[i]));  // (CLEAR_DEFER)
-    for (int i = 0; i < cp->si->ntex && (lazy.dst || lazy.lost); i++) lazy_read(shader_texture_object(5, &cp->si->tex[i]));
+    for (int i = 0; i < cp->si->ntex && lazy.n; i++) lazy_read(shader_texture_object(5, &cp->si->tex[i]));
     ring_split();  // (before anything of this dispatch is recorded)
     snap_apply(5, 0xFFFF);  // (overlap) every bound slot: the probe / copy decision per range, before gfast and the sets read the table
     vk_end_pass();
@@ -9950,21 +9976,21 @@ static bool lazy_copy(const TexRefRec *sr, const TexRefRec *dr, uint64_t flags) 
     NvnTexture *s = (NvnTexture *)(uintptr_t)sr->tex, *d = (NvnTexture *)(uintptr_t)dr->tex;
     if (lazy.off || g_eye != 0 || !g_mv_run || !s || !d || s == d || !vr_saving(VR_COPY_LAZY) || !wx_scene_w) return false;
     TexBackend *a = s->backend, *b = d->backend;
-    if (!a || !b || !a->image || !b->image || !vk_b_layered(a) || !vk_b_layered(b) || a->width != wx_scene_w || a->width != b->width || a->height != b->height ||
+    if (!a || !b || !a->image || !b->image || !vk_b_layered(a) || !vk_b_layered(b) || s->width != wx_scene_w || a->width != b->width || a->height != b->height ||
         s->width != d->width || s->height != d->height || a->aspect != VK_IMAGE_ASPECT_COLOR_BIT || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
         vk_format(d->format) != VK_FORMAT_R16G16B16A16_SFLOAT || a->samples != 1 || b->samples != 1 || a->levels != 1 || b->levels != 1 || a->ui || b->ui ||
-        renderer_texture_presented(d) || sr->has_view || dr->has_view)
+        renderer_texture_presented(d) || (sr->has_view && !view_plain(&sr->view, s)) || (dr->has_view && !view_plain(&dr->view, d)))
         return false;
     for (int i = 0; i < 5; i++) if ((i < 3 || (sr->region[i] && sr->region[i] != (int32_t)(i == 3 ? s->width : s->height))) && sr->region[i]) return false;
     for (int i = 0; i < 5; i++) if ((i < 3 || (dr->region[i] && dr->region[i] != (int32_t)(i == 3 ? d->width : d->height))) && dr->region[i]) return false;
-    if (lazy.dst && lazy.dst != d) lazy_make();
-    if (lazy.src == d) lazy_make();
+    lazy_write(d, true);  // (one that waits for the same destination)
+    if (lazy.n == (int)(sizeof lazy.c / sizeof lazy.c[0])) return false;
     if (npclr) pclr_flush_tex(s), pclr_flush_tex(d);
     alias_before_write(d, 0, "copy dst");
     renderer_mark_gpu_owned(d);  // (copy_texture's bookkeeping, as if it had been made)
     renderer_texture_first_write(d);
     renderer_texture_level_fresh(d);
-    lazy.s = *sr, lazy.d = *dr, lazy.flags = flags, lazy.src = s, lazy.dst = d, lazy.lost = NULL;
+    lazy.c[lazy.n++] = (LazyCopy){*sr, *dr, flags, s, d, NULL};
     if (pl_any()) pl_note("scene copy waits %06x>%06x", (unsigned)((uintptr_t)s & 0xffffff), (unsigned)((uintptr_t)d & 0xffffff));
     return true;
 }
@@ -10761,9 +10787,9 @@ static void exec_list(uint64_t handle, int depth) {
                     st.scissor[0][2], st.scissor[0][3]);
             if (eye1_skip_rt() || ib_skip_rt(1)) break;
             if (index < st.rt.ncolor && st.rt.color[index]) alias_before_write(st.rt.color[index], 0, "clear");
-            if (index < st.rt.ncolor && st.rt.color[index] && (lazy.dst || lazy.lost)) {
+            if (index < st.rt.ncolor && st.rt.color[index] && lazy.n) {
                 NvnTexture *t = st.rt.color[index];
-                bool whole = (r->x[2] & 0xF) == 0xF && !st.rt.has_cview[index] && st.scissor[0][0] <= 0 && st.scissor[0][1] <= 0 &&
+                bool whole = (r->x[2] & 0xF) == 0xF && (!st.rt.has_cview[index] || view_plain(&st.rt.cview[index], t)) && st.scissor[0][0] <= 0 && st.scissor[0][1] <= 0 &&
                              (int64_t)st.scissor[0][0] + st.scissor[0][2] >= (int64_t)t->width && (int64_t)st.scissor[0][1] + st.scissor[0][3] >= (int64_t)t->height;
                 for (int i = 0; i < st.rt.ncolor; i++)  // (the clear covers the smallest attachment only)
                     if (st.rt.color[i] && (st.rt.color[i]->width < t->width || st.rt.color[i]->height < t->height)) whole = false;
@@ -10782,7 +10808,7 @@ static void exec_list(uint64_t handle, int depth) {
             if (g_eye == 0 && g_mv_run && vk_tex_twinned(t) && !vk_b_layered(t->backend)) mv_need_eye1 = true;
             snap_reason = "clear-texture"; snapshots_invalidate(NULL);
             alias_before_write(t, 0, "clear");
-            lazy_write(t, !ct->has_view && ct->region[3] <= 0 && ((uint32_t)r->x[4] == 0 || ((uint32_t)r->x[4] & 0xF) == 0xF));
+            lazy_write(t, (!ct->has_view || view_plain(&ct->view, t)) && region_whole(ct->region, t) && ((uint32_t)r->x[4] == 0 || ((uint32_t)r->x[4] & 0xF) == 0xF));
             RtState saved = st.rt;
             int32_t sc[4];
             memcpy(sc, st.scissor[0], sizeof sc);
