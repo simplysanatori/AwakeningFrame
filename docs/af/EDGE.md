@@ -84,8 +84,17 @@ everywhere: the overworld, interiors, dungeons, side views.
     then: Mabe clear to about 8, black past 14; Mysterious Woods clear to about 6.5, black past 11.
 - In a room or a side view (the rig's area, with its camera zone) `R` is at least the zone's farthest corner from the
   anchor plus 1.5 units: the whole room stays clear and the fade only takes what lies past it (the next rooms, the
-  backdrop glow). No fit there, nor with the VR tab's Surroundings on: the culling is opened wide then and the drawn box
-  limits the scene, so the fade ends at the box's nearer side.
+  backdrop glow). No fit there.
+- With the VR tab's Surroundings on Low Quality or Full (`SCENE.md`) the fade reaches as far as they draw, in the fitted
+  fade's shape: clear to 60% of the reach, black at it (17 and 28 units, 20 and 34). The culling and the executor leave
+  out what lies past it. Until 2026-12-23, and with `LARECOMP_VR_SCENE_FAR=0`, it was clear to 18 and black past 30.
+- **The world's own end is rounded off too.** The overworld is 240 x 192 units and nothing is drawn past it, so by its
+  sides the ground stopped in a straight line inside the circle. Each side has a band (0.6 of the table centre's distance
+  to it, 0.5 to 8 units) over which the factor falls to black, and the band and the circle are taken as one distance, so
+  they meet in a round corner. `LARECOMP_VR_EDGE_BORDER=0`: not.
+- **A still's frame fades.** Behind the pause screens the game shows one still picture. It keeps the view it was drawn
+  from, so a turned head came to its frame: a straight cut through the world. Once an eye has had no new picture for a
+  quarter of a second, the outer tenth of the picture fades to black too, over half a second. `LARECOMP_VR_EDGE_STILL=0`: not.
 - **Foveation's blocks are smoothed.** With eye-tracked foveation (VRS) the eye passes shade up to 4 x 4 pixels at once
   away from the gaze; the composite into the eye output is one of them. Those blocks, and the stairs they leave along a
   silhouette against the black, were the "chunky, pixely" fade: the fade is in the periphery by nature, and a dark fade
@@ -94,7 +103,8 @@ everywhere: the overworld, interiors, dungeons, side views.
   ring radii, rates, noted with each new eye output) and works out each 8 px texel's rate exactly as the map did. Where
   a block of b pixels was shaded once, the treated colour (colour and fade factor, each from its own depth) is taken at
   the four nearest block centres and interpolated: block edges and silhouette stairs become smooth gradients, 1 x 1
-  areas are read as before. `LARECOMP_VR_EDGE_SMOOTH=0` leaves the blocks.
+  areas are read as before. `LARECOMP_VR_EDGE_SMOOTH=0` leaves the blocks. The block centres come from two small images,
+  one per ring. Each is worked out only where it is read: not inside the ring within it.
 - Dither: triangular, one 8-bit step, interleaved gradient noise fixed to the pixel (no per-frame seed: it cannot crawl
   or shimmer under head motion), only where the factor is below 1 and the pixel is not black (the void stays exactly
   black).
@@ -105,7 +115,10 @@ everywhere: the overworld, interiors, dungeons, side views.
 | `LARECOMP_VR_EDGE_RADIUS=<units>` | clear radius around the anchor, game units (13; a screen is about 15 x 12, a tile 1.5); overworld: the fit's cap with `_WIDTH` |
 | `LARECOMP_VR_EDGE_WIDTH=<units>` | width of the fade past it (12) |
 | `LARECOMP_VR_EDGE_FIT=0` | overworld: the fixed circle about the anchor (as before), no fit, no fade to the culled floor |
+| `LARECOMP_VR_EDGE_BORDER=0` | (overworld) no fade at the world's own sides |
+| `LARECOMP_VR_EDGE_STILL=<f>` | the share of the eye a still's frame fades over (0.10; 0: not) |
 | `LARECOMP_VR_EDGE_SMOOTH=0` | foveation's blocks left as they are |
+| `LARECOMP_VR_EDGE_LOW=all` | the block-centre images worked out whole; `mark`, a test: the parts left out in pink (none may show) |
 | `LARECOMP_VR_EDGE_SMOOTH=all` | (a test) with Table Edge off too: the fade's main pass with every pixel kept whole, only to smooth foveation's blocks (one full-size pass per eye, plus the block-centre images) |
 | `LARECOMP_VR_EDGE_AA=0\|1\|all` | the outlines blended (above); `ab`: a test, off and on in turn, 2 s each, with the GPU time of each in the log |
 | `LARECOMP_VR_EDGE_DEBUG=12`, `13` | what blending the outlines changed at full rate: x8 over a dark copy, or white where a pixel changed at all |

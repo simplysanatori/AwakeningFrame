@@ -184,8 +184,10 @@ frame, so the EQUAL test of the colour pass meets the same set), and kept in the
 the light (the shadow pass's orthographic block 1: its depth row) down to the lowest box the eyes kept last frame less
 1 unit, lies outside both of the previous frame's eye frusta widened by 0.3 NDC (as `vr_cull.c`'s margin), or past the
 round fade's circle. Kept: blended, instanced and unplaceable draws, a box whose matrix sits at the world's origin (a
-mesh placed another way), everything indoors and in side views, the Surroundings' ring draws (Low, Full) and the frames
-around a Backdrop capture. Table Edge Off and Passthrough get view and shadow (both leave the picture as it was).
+mesh placed another way), everything indoors and in side views, and the frames around a Backdrop capture. With the
+Surroundings on Low Quality or Full (`SCENE.md`) all of this holds too, and their far draws, which are in the eyes'
+colour passes only, are sorted the same way: one that neither eye sees (class 6) is left out of the small pass as well,
+and a caster beside the shadow map (its box outside the map's x and y) is left out. Table Edge Off and Passthrough get view and shadow (both leave the picture as it was).
 
 | Variable | Meaning |
 |---|---|

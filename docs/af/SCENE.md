@@ -1,30 +1,40 @@
 # The world around the table
 
 The VR tab's **Surroundings** row draws the overworld past the table instead of leaving it black. Code:
-`runtime/nvn/vr_cull.c` (the culling box, the modes), `runtime/nvn/vulkan/exec.c` (ring routing, the coarse shading of
-Low Quality), `runtime/nvn/vulkan/scene.c` (Backdrop), `runtime/nvn/vulkan/foveation.c` (the coarse pipeline chain).
+`runtime/nvn/vr_cull.c` (how far the culling reaches, the modes), `runtime/nvn/vulkan/exec.c` (ring routing, the coarse
+shading of Low Quality), `runtime/nvn/vulkan/scene.c` (Backdrop), `runtime/nvn/vulkan/foveation.c` (the coarse pipeline chain).
 How the overworld is loaded and what limits it: `docs/af/STREAM.md`.
 
 ## What is in memory
 
 The game keeps the 7 x 7 rooms around Link's room resident (`STREAM.md`); rooms are 15 x 12 units. Everything in that
-block is loaded and only culled on the CPU, once per frame (`STREAM.md` "What the table draws": by default with the
-table's own culling camera; in the modes below with a frustum from the game's own camera, `CULL_ASPECT` / `FOVY_SITES`
-in `tools/patches.py`, `rt_cull_aspect` / `rt_fovy`). So a reach of up to 3 rooms needs nothing loaded. Past 3 rooms nothing exists until Link gets closer.
+block is loaded and only culled on the CPU, once per frame, with the table's own culling camera (`STREAM.md` "What the
+table draws"). So a reach of up to 3 rooms needs nothing loaded: 36 units north and south of Link and 45 east and west at
+the least, wherever he stands in his room. Past that nothing exists until he gets closer.
 
 ## The modes (`LARECOMP_VR_SCENE`, ini `vr_surroundings`)
 
 | Row choice | Value | What it does |
 |---|---|---|
 | Off | `off` | the table's culling camera (`STREAM.md`: +-22.3 x +-23.6 units about the centre, the eyes' frusta) |
-| Low Quality | `low` | as Full, with the draws past the table shaded in 2 x 2 fragments |
+| Low Quality | `low` | the same camera out to 28 units on every side, live; the draws past the table shaded in 2 x 2 fragments |
 | Backdrop | `backdrop` | the table as Off live; the rest from a still picture taken now and then (below) |
-| Full | `full` | every resident room within the reach, every frame |
+| Full | `full` | the same camera out to 34 units on every side, live: as far as the rooms in memory always reach |
 
-A number (`LARECOMP_VR_SCENE=3`) is Full with that many rooms. `LARECOMP_VR_SCENE_ROOMS=<n>` sets the reach of
-Low, Full and Backdrop (2 by default, 3 at most). The row is live (`vr_scene_set_mode`).
+The row is live (`vr_scene_set_mode`).
 
-Low and Full (and Backdrop's capture frames):
+Low and Full:
+- the table's culling camera (`table_fit`) takes a square of 28 or 34 units about the table's centre in place of the
+  footprint, cut to what both eyes see of it like the footprint is. `LARECOMP_VR_SCENE_REACH=<low>[,<full>]` sets the two;
+- ring draws (`STREAM.md`): what lies past the footprint goes into the eyes' colour passes only, not into the depth
+  pre-pass and not into the 704 x 396 pass (`LARECOMP_VR_RING_LOWRES=1`: there too). It casts shadows as with Off,
+  except what lies beside the game's shadow map, which holds about 47 units round Link: nothing in it can change the map;
+- a ring draw that neither eye sees is left out of every eye pass (`PASSES.md` "Draws the eyes cannot see");
+- the round fade (Table Edge: Fade) reaches as far: clear to 60% of the reach, black at it (`EDGE.md`).
+
+`LARECOMP_VR_SCENE_FAR=0` gives Low and Full as they were until 2026-12-23, with a box about the table and the game
+camera's own frustum. Backdrop's capture frames still work that way. A number (`LARECOMP_VR_SCENE=3`) is then Full with
+that many rooms, and `LARECOMP_VR_SCENE_ROOMS=<n>` sets the reach (2 by default, 3 at most). There:
 - the culling box is (rooms + 0.5) rooms each way about the table centre (37.5 x 30 units for 2), clipped as before by
   both eyes' frusta and their margin: only what can be seen from the table, a little more as the head turns;
 - the widest culling tangent is 20 instead of 4: the box reaches under and behind the game camera, which a frustum from
@@ -54,8 +64,8 @@ Low and Full (and Backdrop's capture frames):
 Low Quality's coarse shading needs the device's pipeline shading rates (the foveation's setup: off at startup means
 none); without them Low Quality is Full. The rate combines with the foveation map (MAX) where the driver offers it.
 On the Frame's driver the pipelines get the 2 x 2 rate (`[scene] low quality: draws past the table shade 2x2
-fragments`), but neither the pictures nor the GPU time change measurably (multiview, foveated passes): for now Low
-Quality costs what Full costs.
+fragments`), but neither the pictures nor the GPU time change measurably (multiview, foveated passes): what makes Low
+Quality cheaper than Full is its reach.
 
 Explicit `LARECOMP_VR_CULL_EXTENT` / `_TMAX` / `LARECOMP_VR_RING` win in every mode.
 
@@ -83,8 +93,10 @@ frustum lets through, even those the executor then leaves out. Backdrop pays tha
 5. every frame after, draw the capture into both eyes as a grid mesh (`LARECOMP_VR_BACKDROP_GRID`, 128 x 128 cells): each
    grid point moved to where its depth puts it in the world, drawn with the eye's current camera, into the pixels the
    live scene left empty (scene depth still cleared). The live game always wins. Cells whose corners differ in distance
-   from the capture's eye by more than `LARECOMP_VR_BACKDROP_JUMP` (8%) are left out: no sheets between a tree and the
-   ground behind it.
+   from the capture's eye by more than `LARECOMP_VR_BACKDROP_JUMP` (8%), or reach past the end of the picture's world,
+   have no one surface. They are stood up at their nearest corner's distance, facing the capture's eye: no sheets
+   between a tree and the ground behind it, and its outline whole. Left out (`LARECOMP_VR_BACKDROP_HOLES=1`, as it was)
+   they were black gaps along every outline, which the edge fill below used to colour in.
 
 Two things the fill has to get right about its images:
 
@@ -108,10 +120,13 @@ Not while the world changes: at the start, after a level change, after a warp (t
 after a blink) for the rooms to stream in and the game to fade in, then takes a capture and one more a settle later.
 A level change drops the old level's picture at once. `LARECOMP_VR_BACKDROP_LOG=1` logs each one.
 
-## The edge fill (`scene.c`, every mode but Off, overworld only)
+## The edge fill (`scene.c`, `LARECOMP_VR_SCENE_EDGE=1`, off by default since 2026-12-23)
 
-Where the drawn world ends, the void past it takes the colour next to it and fades out, instead of a hard black edge
-(`LARECOMP_VR_SCENE_EDGE=0`: off). An eighth-size image holds, per 8 x 8 block of the eye, the average colour of the
+It was on in every mode but Off, overworld only. In the headset it was a glow: the sky over the far trees took their
+green, and bright spots on them (a shiny roof, a leaf in the sun) a halo each. Without it the drawn world ends where it
+ends, softly with Table Edge Fade.
+
+Where the drawn world ends, the void past it takes the colour next to it and fades out, instead of a hard black edge. An eighth-size image holds, per 8 x 8 block of the eye, the average colour of the
 drawn pixels (16 taps; the live scene's depth or the backdrop's) times their share; its mips spread that out, and each
 empty pixel reads the levels from the coarsest down, each over the coarser ones where it has colour (pull-push): the
 nearest drawn world's colour, smoothly spread. It fades with the share of drawn pixels around it, over
@@ -123,6 +138,28 @@ characters in it stay where they were (only where the live scene is empty); no v
 whatever is resident.
 
 ## Measured
+
+### Low and Full since 2026-12-23
+
+xrmock, 120 Hz, multiview, dynamic resolution off, 1728² eyes, the table at the owner's size (1 unit = 0.2 m, the eye 5
+units above the floor), head still and 12 degrees down. Medians of 160 game frames on a busy desktop, so only the ratios
+mean something. "Before" is `LARECOMP_VR_SCENE_FAR=0 LARECOMP_VR_SCENE_EDGE=1 LARECOMP_VR_RING_LOWRES=1`.
+
+| place | | draws before -> now (Off) | game thread ms before -> now (Off) | render thread ms before -> now (Off) |
+|---|---|---|---|---|
+| Mabe Village | Low | 1005 -> 725 (753) | 21.1 -> 8.5 (7.0) | 9.7 -> 6.1 (5.7) |
+| | Full | 984 -> 815 | 20.9 -> 9.2 | 9.8 -> 7.3 |
+| Mysterious Forest | Low | 1153 -> 765 (553) | 22.2 -> 9.5 (6.0) | 11.8 -> 7.3 (4.8) |
+| | Full | 1182 -> 934 | 27.4 -> 18.8 | 12.2 -> 9.1 |
+| the west beach | Low | 980 -> 818 (712) | 18.6 -> 9.6 (8.2) | 9.7 -> 6.3 (5.9) |
+| | Full | 952 -> 867 | 17.1 -> 12.5 | 9.6 -> 7.7 |
+| Animal Village | Low | 1564 -> 1059 (975) | 18.7 -> 9.9 (7.1) | 14.0 -> 8.5 (7.1) |
+| | Full | 1576 -> 1167 | 18.0 -> 12.7 | 13.6 -> 9.3 |
+
+With Table Edge Fade a few percent less. The forest is the worst case: its rooms hold twice the objects, and the game
+thread's extra time there is spread over all of the game's own drawing code. GPU time on the Frame is not measured yet.
+
+### The box modes before that, and Backdrop
 
 xrmock, 120 Hz, multiview, dynamic resolution off, 1728² eyes, Mabe Village (Field_11C); the forest is alike.
 "Overview" is `LARECOMP_VR_SCALE=0.025` (the whole 2-room reach in view, the worst case); "default" the 0.067 scale
@@ -147,8 +184,7 @@ with the head 45 degrees down. GPU = the pacer's GPU per game frame; CPU = the g
   GPU; it does nothing for the game thread.
 - No memory change: the rooms are resident anyway (Backdrop adds one eye's colour and depth, and a D16 image).
 - Backdrop keeps 60 FPS: the picture costs about 0.4 ms, the edge fill about 1.4 ms (both eyes); the capture frames
-  (a few after each settle, move or turn) cost what Full costs. The edge fill also covers the cells Backdrop leaves
-  out at depth jumps.
+  (a few after each settle, move or turn) cost what Full costs. 
 
 ## What the headset flicker was
 
@@ -192,11 +228,9 @@ Checked and not at fault: the capture's matrices. They are the ones the output w
   xrmock gets `MOCK_XR_FOV_RIGHT` (`mirror`: an asymmetric fov mirrored for the right eye) and `MOCK_XR_CANT`
   (canted views), to test with Frame-like values (assumed: -52 / 44 / 50 / -54 degrees for the left eye) until
   the real ones are logged.
-- **Low / Full pose-dependent.** The fit clips the box by both eyes' frusta, so the culling tangent, and with it
-  what the game emits, follows the head; class 3 drops room geometry whose box misses the reach box, which follows
-  the table, so a building at the box edge comes and goes. Fix direction: fit the box without the eye clipping in
-  Low / Full (the tangent then stays at 20), don't drop level draws inside the resident 7 x 7, and give the box
-  hysteresis.
+- **Low / Full with `LARECOMP_VR_SCENE_FAR=0` are pose-dependent.** The fit clips the box by both eyes' frusta, so the
+  culling tangent, and with it what the game emits, follows the head; class 3 drops room geometry whose box misses the
+  reach box, which follows the table, so a building at the box edge comes and goes. The table's own camera has neither.
 - **Off / Backdrop reach.** One game-camera frustum fitted to the table and widened by the eyes' views, so the reach
   depends on pose. `LARECOMP_VR_CULL_HOLD_ALL=1` holds the widening in every mode; its 60 FPS cost is not measured.
 - **Draws the executor cannot place** (instanced ones, draws whose matrix is scaled unevenly: some buildings) are

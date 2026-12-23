@@ -57,9 +57,11 @@ rectangle about the table's centre along the game camera's ground axes.
   pass's camera (within a frame's movement) is replaced. A reflection's keeps its own.
 - The fitted tangents of the game camera's frustum are still made and still widen the game camera's own projection, as
   before; nothing is culled with them.
+- The Surroundings' Low Quality and Full use this camera too, over a square of 28 or 34 units about the table's centre
+  (`SCENE.md`).
 - `LARECOMP_VR_CULL=camera` is the fit before this (the game camera's frustum on the stock screen's footprint). The
-  Surroundings' box (`LARECOMP_VR_CULL_EXTENT`, Low, Full, Backdrop's capture frames) and side views keep the game
-  camera's frustum too.
+  box about the table (`LARECOMP_VR_CULL_EXTENT`, Backdrop's capture frames, Low and Full with `LARECOMP_VR_SCENE_FAR=0`)
+  and side views keep the game camera's frustum too.
 - `LARECOMP_LOG_CULL=<n>` logs every n frames (1: every 120): the game camera, the floor rectangles, each eye's position
   and view-projection, the fitted tangents and the table's rectangle with the frustums built from it.
 
@@ -113,8 +115,10 @@ table: the same views take 3 to 24% fewer draws than the old fit and 1.8-2.4 ms 
 less to the north and 4 to each side than the default. Draws undercount the village's instanced grass and its actors,
 which is why the game thread rises more than the draws.
 
-Limit: the game's shadow map covers the stock view. South-east of it (from about 12 units out) the ground now drawn
-samples past the map's edge and shows the edge's shadows drawn out in stripes, as with the Surroundings' box before.
+The game's shadow map covers the stock view, about 47 units round Link. Ground drawn past its edge (south-east from about
+12 units out, and a strip along the west) used to sample the map's last row: dark stripes, or all dark with a straight
+edge. In VR the shadow sampler takes a white border now, so nothing past the map is in shadow (`textures.c`
+`vk_sampler`; `LARECOMP_VR_SHADOW_PAST=0`: as it was). Limit: objects out there cast no shadow on the ground.
 
 ## Levers
 
@@ -126,7 +130,7 @@ samples past the map's edge and shows the edge's shadows drawn out in stripes, a
 | `LARECOMP_VR_CULL_TMAX=<tan>` | the widest half-angle tangent the fit may ask for | 4 (76 degrees) |
 | `LARECOMP_VR_RING=<margin>` | ring draws (below): draws whose world box misses the table fit's footprint grown by this go into the eye colour passes only | off |
 | `LARECOMP_VR_RING_CAST=<margin>` | ring draws within this of the footprint still cast shadows | 0 (none) |
-| `LARECOMP_VR_RING_LOWRES=0` | ring draws also stay out of the eyes' smaller colour passes (the 704 x 396 one) | 1 (drawn there) |
+| `LARECOMP_VR_RING_LOWRES=0\|1` | whether ring draws go into the eyes' smaller colour passes (the 704 x 396 one) too | 1 with the box, 0 with the Surroundings' Low Quality and Full |
 | `LARECOMP_FREECAM_CULL=<aspect>:<fovy scale>` | flat free-camera probe: a fixed widened culling (docs/af/FREECAM.md) | stock |
 
 Both VR overrides change only what is drawn. Nothing extra is loaded and no game logic sees them.
@@ -218,7 +222,9 @@ The shared and pre-pass rows get none, and the pre-pass is back to 139 draws, 1.
 - Where the time goes (forest, both eyes): the pre-pass 5.2 -> 1.6 ms and the casters 1.7 -> 0.6, but the main colour
   pass 15.6 -> 17.3 (ring draws are shaded in draw order, without the pre-pass's EQUAL: overdraw). `LOWRES 0` also
   keeps them out of the 704 x 396 pass (1.7 ms an eye): no visible difference in the dumps, but what that pass feeds
-  is not known, so it is opt-in.
+  is not known, so with the box it is opt-in. Low Quality and Full leave them out: in a forest frame that pass held
+  far objects only, the table's own ground stayed black in it, and the eyes' pictures in the forest and at the beach
+  are the same with and without.
 - The 704 x 396 row of the breakdown above is not the casters: with fs d3e83e0301de7e42 skipped (the casters
   went from 565 to 147 draws) it stayed at 11 ms. It is the last row before a submission boundary in eye 0 only, so it
   holds the GPU's idle time while the render thread records (render CPU went 12.7 -> 28.4 ms with EXTENT). That fs is
