@@ -65,6 +65,9 @@ t game_addresses     ""        "$PY tools/test_game_addresses.py"
 t cam_override       "clang"   "tools/test_cam_override.sh"
 t hz_filter          "clang"   "clang -std=gnu11 -O1 -Iruntime tools/test_hz_filter.c -o $OUT/hz_filter && $OUT/hz_filter"
 t vr_fit             "clang"   "clang -std=gnu11 -O1 -Iruntime tools/test_vr_fit.c -lm -o $OUT/vr_fit && $OUT/vr_fit"
+if [ -f "${OPENXR_PREFIX:-build/linux/$(uname -m | sed s/arm64/aarch64/)/deps}/include/openxr/openxr.h" ]; then
+    t xr_chains      "clang"   "tools/test_xr_chains.sh $OUT/xr_chains"
+else t xr_chains "openxr-headers" ":"; fi   # (tools/fetch_openxr.sh)
 t translate_ops      "clang clang++" "tools/test_translate_ops.sh"
 t spirv_val          "glslc spirv-val" "tools/test_spirv_val.sh"
 t vk_pipelines      "clang"   "tools/test_vk_pipelines.sh 500 3"
