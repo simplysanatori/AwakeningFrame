@@ -1398,6 +1398,7 @@ bool interp_prepare(float t) {
 float xr_refreshes_avg(void) __attribute__((weak));  // (runtime/xr, inbetween.c: VR builds only)
 int xr_refreshes_of(int64_t vref) __attribute__((weak));
 int64_t xr_target_display_time(void) __attribute__((weak));
+float xr_display_hz(void) __attribute__((weak));
 bool inbetween_logging(void) __attribute__((weak));
 
 enum { MO_NONE, MO_BLENDED, MO_STILL, MO_JUMP, MO_ALONE };
@@ -1417,7 +1418,7 @@ bool interp_motion(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("LARECOMP_XR_INBETWEEN_MOTION");
-        on = e && atoi(e) > 0 && xr_wanted && xr_wanted() && xr_refreshes_of && xr_refreshes_avg && xr_target_display_time && inbetween_logging;
+        on = e && atoi(e) > 0 && xr_wanted && xr_wanted() && xr_refreshes_of && xr_refreshes_avg && xr_target_display_time && xr_display_hz && inbetween_logging;
         // (an in-between at another time than the frame's own images can't use their shadow map: Link, walking, had moved out of
         // his own caster and his lit side went dark. exec.c ib_skip_rt leaves out the passes with shared targets all or none)
         if (on) setenv("LARECOMP_XR_INBETWEEN_SHARED", "draw", 0);
@@ -1437,8 +1438,13 @@ static float motion_frame_t(void) {
     static float test = -2;
     if (test < -1) { const char *e = getenv("LARECOMP_XR_INBETWEEN_MOTION_T"); test = e ? (float)atof(e) : -1; }
     if (test >= 0) return test;
+    static int64_t last;
+    int64_t ref = xr_target_display_time(), gap = ref - last;  // (the vsync the frame's views will be located from: xr_latch_views_id)
+    last = ref;
     float r = xr_refreshes_avg();
-    int n = xr_refreshes_of(xr_target_display_time());  // (the vsync the frame's views will be located from: xr_latch_views_id)
+    int n = xr_refreshes_of(ref);
+    // (the frame before was not the vsync's before: the game held at 30, a hitch. What lies between them is not one step)
+    if (gap <= 0 || gap * 1e-9f * xr_display_hz() > r + 0.9f) return 1;
     if (fabsf(r - 2) < 0.05f) return n == 2 ? 0.5f : 1;  // (120 Hz: 1/2, 1)
     if (fabsf(r - 1.5f) < 0.05f) return n == 2 ? 1 / 3.0f : n == 1 ? 2 / 3.0f : 1;
     // (72, 80, 144 Hz: not worked out. The game at 30: its in-betweens would be blended replays, interp_motion_replay, and
