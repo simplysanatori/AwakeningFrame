@@ -195,7 +195,7 @@ void renderer_get_alloc_scale(float *ax, float *ay) { *ax = g_al_x; *ay = g_al_y
 // their own, the same both ways: the HUD image's size whatever size the eyes are drawn at. 0: the frame's, as the rest.
 static float g_ui_scale;
 void renderer_set_ui_scale(float s) { g_ui_scale = s; }
-static bool tex_ui(const TexBackend *b) { return g_ui_scale > 0 && b->presented && b->scalable && !b->ao && !b->shadow; }
+static bool tex_ui(const TexBackend *b) { return g_ui_scale > 0 && b->ui && b->scalable && !b->ao && !b->shadow; }
 bool renderer_texture_ui(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
     return b && tex_ui(b);

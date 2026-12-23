@@ -129,6 +129,9 @@ typedef struct TexBackend {
     uint64_t data_hash, sample_hash, checked_frame, full_frame;
     uint32_t wgen;  // page write tracking generation at the last upload check (textures.c)
     bool scalable, presented;
+    uint8_t ui;          // (VR mode) shown on the panel, at a size of its own (textures.c tex_ui): 2 a texture the game presents,
+                         // 1 the window image copied into it, the HUD clone. presented isn't enough: the scene's last image
+                         // has that too, from the frames in which the game copies it into the window image
     bool ao;             // (scalable) the game's ambient occlusion: at its own scale (textures.c tex_ao)
     bool shadow;         // (scalable) the game's shadow map: at its own scale (textures.c tex_shadow)
     uint64_t touched_frame, frame_cleared;

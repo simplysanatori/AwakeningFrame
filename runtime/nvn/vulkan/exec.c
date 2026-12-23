@@ -2155,7 +2155,7 @@ static void begin_pass(void) {
         for (int i = 0; i < st.rt.ncolor && per_eye; i++) {
             NvnTexture *t = st.rt.color[i];
             if (!t || !ca[i].imageView) continue;
-            per_eye = vk_tex_twinned(t) && ((TexBackend *)t->backend)->scalable && !renderer_texture_presented(t);  // (never the UI's)
+            per_eye = vk_tex_twinned(t) && ((TexBackend *)t->backend)->scalable && !((TexBackend *)t->backend)->ui;  // (never the UI's)
             if (!fb) fb = t->backend;
         }
         if (per_eye && (has_d || has_s)) per_eye = vk_tex_twinned(st.rt.depth) && ((TexBackend *)st.rt.depth->backend)->scalable;
@@ -7797,7 +7797,7 @@ static void stereo_composite(void) {
         vk_end_pass();
         TexBackend *hb = vk_tex(&g_hud, true);
         if (!hb->presented) {  // (never twinned: eye 1 draws no HUD; again: at the UI's own scale, renderer_set_ui_scale)
-            hb->presented = true;
+            hb->presented = true, hb->ui = 1;
             hb = vk_tex(&g_hud, true);
         }
         VkCommandBuffer cb = vk_cmd();
@@ -9724,6 +9724,14 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
     float ssx, ssy, dsx, dsy;
     renderer_texture_scale(st_, &ssx, &ssy);
     renderer_texture_scale(dt, &dsx, &dsy);
+    // (VR mode) an image of the eyes' shape into one of the UI's own (the scene into the window image, in a frame that
+    // shows it on the panel), and the other way
+    bool same_size = st_->width == dt->width && st_->height == dt->height && s->scalable && d->scalable;
+    bool eye_to_ui = same_size && renderer_texture_ui(dt) && !renderer_texture_ui(st_);
+    if (same_size && renderer_texture_ui(st_) && !renderer_texture_ui(dt)) {
+        static int n;
+        if (n++ < 8) LOG("[stereo] a copy of the UI's image into one of the eyes' shape, %ux%u fmt %#x: stretched\n", dt->width, dt->height, dt->format);
+    }
     int sx0 = (int)lroundf(sr[0] * ssx), sy0 = (int)lroundf(sr[1] * ssy);
     int dx0 = (int)lroundf(dr[0] * dsx), dy0 = (int)lroundf(dr[1] * dsy);
     int sw = sr[3] ? (int)lroundf(sr[3] * ssx) : (int)lroundf(st_->width * ssx), sh = sr[4] ? (int)lroundf(sr[4] * ssy) : (int)lroundf(st_->height * ssy);
@@ -9755,6 +9763,13 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
         if (sy0 + sh > slh) sh = slh - sy0;
         if (dx0 + dw > dlw) dw = dlw - dx0;
         if (dy0 + dh > dlh) dh = dlh - dy0;
+        if (eye_to_ui) {  // the panel shows the centre 16:9 part of it, as of a draw (draw_, the UI's box)
+            float u = fminf(ssx, ssy);
+            sx0 = (int)lroundf((st_->width * (ssx - u)) * 0.5f + sr[0] * u), sy0 = (int)lroundf((st_->height * (ssy - u)) * 0.5f + sr[1] * u);
+            sw = (int)lroundf((sr[3] ? sr[3] : (int)st_->width - sr[0]) * u), sh = (int)lroundf((sr[4] ? sr[4] : (int)st_->height - sr[1]) * u);
+            if (sx0 + sw > slw) sw = slw - sx0;
+            if (sy0 + sh > slh) sh = slh - sy0;
+        }
         if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
     }
     if (g_debug_frame || ct_on())
@@ -9817,7 +9832,7 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
                       .srcOffsets = {{sx0, mirror_y ? sy0 + sh : sy0, 0}, {sx0 + sw, mirror_y ? sy0 : sy0 + sh, 1}},
                       .dstSubresource = {depth ? (da & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : da) : da, dlv, dly, 1},
                       .dstOffsets = {{dx0, dy0, 0}, {dx0 + dw, dy0 + dh, 1}}};
-    bool linear = (flags & 1) && !depth && !rt_kind(st_->format);
+    bool linear = ((flags & 1) || eye_to_ui) && !depth && !rt_kind(st_->format);
     dl_note("  blit %p lv%u/%u %ux%u (%d,%d %dx%d) -> %p lv%u/%u %ux%u (%d,%d %dx%d) %s", (void *)s->image, slv, s->levels, s->width,
             s->height, sx0, sy0, sw, sh, (void *)d->image, dlv, d->levels, d->width, d->height, dx0, dy0, dw, dh, linear ? "linear" : "nearest");
     rec_CmdBlitImage(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
@@ -10805,6 +10820,10 @@ static void exec_list(uint64_t handle, int depth) {
                     if (copy_aliased) break;  // (an alias of the whole image stands for both layers)
                 }
                 if (nl == 2) vk_eye_layer = 0;
+                NvnTexture *s_ = r->op == CMD_COPY_BUFFER_TO_TEXTURE ? NULL : (NvnTexture *)(uintptr_t)t[0].tex;
+                if (s_ && s_->backend && d_ && d_->backend && ((TexBackend *)d_->backend)->ui == 2 && s_->width == d_->width &&
+                    s_->height == d_->height && !((TexBackend *)s_->backend)->ui)
+                    ((TexBackend *)s_->backend)->ui = 1;  // (the window image; after the copy: at its next use it is made anew)
             }
             break;
         }

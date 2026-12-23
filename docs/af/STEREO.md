@@ -50,9 +50,11 @@ falls back to it for the lists it can't do in one run.
 - **Copies from a twin:** when eye 0 copies a twinned texture into a shared one, the destination is twinned from then
   on (`vk_stereo_twin_add`). Its twin starts as a copy of eye 0's image, and eye 1 runs the copy into it.
 - **Render scale:** scalable targets are allocated at the eye size. The scale is anisotropic (0.9 x 1.6 for 1728²).
-- **UI size:** the window image, the textures the game presents and the HUD clone are 1920x1080, the HUD image's size,
-  whatever size the eyes have or are drawn at (`textures.c tex_ui`, `device.c vr_ui_scale`). The present copies them
-  1:1. They are never twinned and no foveation map goes into their passes. Pictures with the eyes' shape drawn over the
+- **UI size:** the window image, the texture it is copied into for the present and the HUD clone (`TexBackend.ui`) are
+  1920x1080, the HUD image's size, whatever size the eyes have or are drawn at (`textures.c tex_ui`,
+  `device.c vr_ui_scale`). The present copies them 1:1. The scene's last image isn't one of them, though it carries the
+  `presented` mark too: on the title and the file select the game copies it into the window image, and that copy takes
+  its centre 16:9 part. They are never twinned and no foveation map goes into their passes. Pictures with the eyes' shape drawn over the
   whole window (a scene copy, the pause screen's backdrop, fades) are stretched so that the panel shows their centre
   16:9 part. The scene's depth has the eyes' size, so a UI pass over it gets a cleared depth of its own
   (`vk_ui_depth_view`). `LARECOMP_VR_UI_SCALE=<f>`: another size, 1.5 is 2880x1620. `LARECOMP_VR_UI_SCALE=0`: these
@@ -80,7 +82,7 @@ falls back to it for the lists it can't do in one run.
 ## Foveation (eye-tracked; `runtime/nvn/vulkan/foveation.c`)
 
 `LARECOMP_VR_FOVEATION=off|low|medium|high` (the code's default is medium in VR; the VR tab always sets it, default High; flat mode is unchanged). Foveation is eye-tracked
-only. The images the game presents (the UI's) never get a map. Each eye pass whose attachments are all twinned and scalable, and at least `LARECOMP_VR_FOVEATION_MIN` (0.75) of
+only. The UI's images ("UI size" above) never get a map. Each eye pass whose attachments are all twinned and scalable, and at least `LARECOMP_VR_FOVEATION_MIN` (0.75) of
 the eye size, gets a per-eye shading-rate attachment (VK_KHR_fragment_shading_rate, 8 px texels). Away from the focus,
 pixels are shaded at a coarser rate (2x1 up to 4x4). Rasterisation, depth and geometry edges stay at full resolution,
 and it works in both of Turnip's modes (sysmem and GMEM).
