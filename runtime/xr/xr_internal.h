@@ -58,10 +58,14 @@ typedef struct {
     int64_t fmt;            // the swapchain's (sRGB) format
     VkFormat view_fmt;      // its UNORM twin
     uint32_t w, h, count;
-    uint32_t layers;        // array layers (2: both eyes, layer = eye; the re-shown refreshes' LARECOMP_XR_REPROJ_MV)
+    uint32_t layers;        // array layers (2: both eyes, layer = eye)
     VkImage img[8];
     VkImageView view[8];    // (layers > 1: a 2D_ARRAY view of all of them)
+    VkImageView eye_view[8][2];  // (layers > 1) a 2D view of each eye's layer
 } XrChain;
+// Two XrChain hold a picture for both eyes: one each, or both in the first as its two layers (XrCore.eye_layers). Which of
+// the two eye `eye`'s is in
+static inline int xr_eye_chain(const XrChain c[2], int eye) { return c[0].layers > 1 ? 0 : eye; }
 
 #define XR_LEADS 8
 #define XR_LEADS_LONG 256  // (while in-betweens are made: each set and each in-between counts, so about two seconds)
@@ -78,7 +82,8 @@ typedef struct {
     uint64_t seq;           // the timeline value of the submission holding its GPU work
     uint32_t hud;           // image indices
     uint32_t eye[2];
-    bool has_eye[2];
+    bool has_img[2];        // acquired (eye[]; [0] only when both eyes are layers of one image)
+    bool has_eye[2];        // drawn, or being drawn
     XrView views[2];        // the projection layer's (xr_set_views: the ones its eye images were rendered with)
     bool views_ok;
     XrSpace space;          // the app space the views were located in
@@ -157,7 +162,8 @@ typedef struct {
     VkQueue queue;
     // One pair a set that is shown, waits or is made: a swapchain a layer names has no image acquired at xrEndFrame (the
     // mock checks it, and SteamVR may show an acquired image otherwise). Two, the third when it is needed (pairs)
-    XrChain hud[XR_PAIRS], eyes[XR_PAIRS][2];  // [pair], [pair][eye]
+    XrChain hud[XR_PAIRS], eyes[XR_PAIRS][2];  // [pair], [pair][eye] (or both in [pair][0]: xr_eye_chain)
+    bool eye_layers;                           // both eyes in one swapchain (LARECOMP_XR_EYE_LAYERS, unless the runtime refused)
     int pairs;                                 // (presenting thread) 2, or 3 once xr_pair_third made it
     XrChain rs[XR_PAIRS][XR_RESHOW_MAX][2];  // [pair][k][eye]: the re-shown refreshes' images (LARECOMP_XR_REPROJ), made on first use
     _Atomic int chains;                      // swapchains there are now (the log's; xr_vk.c counts)
@@ -203,7 +209,7 @@ typedef struct {
         XrSpace space;
         bool own_hidden;
         int refreshes;
-        bool has[XR_RESHOW_MAX][2];
+        bool has[XR_RESHOW_MAX][2];  // (as XrSet.rs_has)
         uint32_t img[XR_RESHOW_MAX][2];
         XrView views[XR_RESHOW_MAX][2];
         uint64_t wait_ns;

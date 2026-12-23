@@ -233,12 +233,12 @@ static VkPipeline pipe_for(VkFormat fmt, int v) {
     return VK_NULL_HANDLE;
 }
 
-static void layout_to(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+static void layout_to(VkCommandBuffer cb, const XrEyeTarget *t, VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
                                .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-                               .oldLayout = from, .newLayout = to, .image = img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+                               .oldLayout = from, .newLayout = to, .image = t->image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, t->layer, 1},
                                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED};
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b};
     rec_CmdPipelineBarrier2(cb, &di);
@@ -525,7 +525,7 @@ void reproj_submit(void) {
         VkCommandBuffer cb = vk_cmd();
         vk_full_barrier(cb);  // (the set's images, written by the submission before)
         uint32_t tq = ts_begin(cb);
-        for (int e = 0; e < 2; e++) layout_to(cb, plan.src[e].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        for (int e = 0; e < 2; e++) layout_to(cb, &plan.src[e], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         UBlock u[2];
         for (int e = 0; e < 2; e++)
             dv[e] = eye_block(&u[e], plan.Vs[e], plan.Ps[e], plan.Vt[k - 1][e], plan.Pt[k - 1][e], e, plan.depth, plan.floor_y, w, h);
@@ -533,7 +533,7 @@ void reproj_submit(void) {
         else
             for (int e = 0; e < 2; e++) pass(cb, &dst[e], 1, &u[e], &sv[e], &dv[e], w, h);
         // (the set's images back in the layout the runtime takes them in)
-        for (int e = 0; e < 2; e++) layout_to(cb, plan.src[e].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        for (int e = 0; e < 2; e++) layout_to(cb, &plan.src[e], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         ts_end(cb, tq);
         uint64_t seq = vk_pending_seq();
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);

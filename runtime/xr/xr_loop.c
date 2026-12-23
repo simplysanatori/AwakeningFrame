@@ -348,7 +348,7 @@ void xr_release_completed(XrTime pdt) {
         if (taken && pdt && (early || !p->grid0)) break;  // (one a refresh, but for a set whose own refresh this is)
         XrSet s = *p;
         xr_chain_release(&g_xr.hud[s.pair]);
-        for (int i = 0; i < 2; i++) if (s.has_eye[i]) xr_chain_release(&g_xr.eyes[s.pair][i]);
+        for (int i = 0; i < 2; i++) if (s.has_img[i]) xr_chain_release(&g_xr.eyes[s.pair][i]);
         // (the redraws of the set shown until now were submitted before this one's own submission: done)
         if (g_xr.shown_any) reshow_release(&g_xr.shown, done, pdt, true);
         if (g_xr.shown_any && bfi.on && !g_xr.shown.bfi_lit) st.bfi_unlit++;
@@ -579,7 +579,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
             // display time is nearest this one's, each with the views it was drawn for; past the last one drawn (the next
             // set is late) the last one stays
             const XrView *views = s->views;
-            const XrChain *ch[2] = {&g_xr.eyes[s->pair][0], &g_xr.eyes[s->pair][1]};
+            const XrChain *ch = g_xr.eyes[s->pair];  // (both eyes': xr_eye_chain)
             int k = 0, due = 0;  // (due: the set's refresh this is)
             if (s->grid0 && s->period > 0) {
                 int64_t d = fs->predictedDisplayTime - s->grid0;
@@ -595,7 +595,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
             XrView fresh[2];
             int mode = xr_reproj_mode();
             if (k) {
-                views = s->rs_views[k - 1], ch[0] = &g_xr.rs[s->pair][k - 1][0], ch[1] = &g_xr.rs[s->pair][k - 1][1];
+                views = s->rs_views[k - 1], ch = g_xr.rs[s->pair][k - 1];
                 st.rs_drawn++;
             } else if (!new_set && mode == XR_REPROJ_FRESH && xr_locate_in(fs->predictedDisplayTime, s->space, fresh)) {
                 views = fresh;  // (the test: a pose located for this refresh on the set's own images)
@@ -633,13 +633,12 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
                 }
             }
             for (int i = 0; i < 2; i++) {
-                // (a drawn refresh: both eyes may be the layers of one image, and only its top left part drawn)
-                bool lay = k && ch[0]->layers > 1;
-                const XrChain *c = lay ? ch[0] : ch[i];
+                // (both eyes may be the layers of one image; of a drawn refresh's perhaps only the top left part is drawn)
+                const XrChain *c = &ch[xr_eye_chain(ch, i)];
                 uint32_t w = k ? s->rs_w[k - 1] : c->w, h = k ? s->rs_h[k - 1] : c->h;
                 pv[i] = (XrCompositionLayerProjectionView){
                     .type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, .pose = views[i].pose, .fov = views[i].fov,
-                    .subImage = {c->sc, {{0, 0}, {(int32_t)w, (int32_t)h}}, lay ? (uint32_t)i : 0}};
+                    .subImage = {c->sc, {{0, 0}, {(int32_t)w, (int32_t)h}}, c->layers > 1 ? (uint32_t)i : 0}};
             }
             // LARECOMP_XR_TEST_LAYER_YAW=<deg> (a headset test, off): every other second the layer's views say the eyes
             // were turned <deg> about the vertical, with the same images. A compositor that reprojects each refresh by

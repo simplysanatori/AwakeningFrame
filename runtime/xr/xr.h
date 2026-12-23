@@ -104,6 +104,7 @@ typedef struct {
     VkImageView view;   // UNORM view (write sRGB-encoded bytes, as into LAS's own targets)
     VkFormat format;    // view format
     VkExtent2D extent;
+    uint32_t layer;     // the image's array layer the view is of (barriers: both eyes can be in one image)
 } XrEyeTarget;
 bool xr_eye_target(int eye, XrEyeTarget *out);
 bool xr_eye_used(int eye);  // this set acquired eye `eye` (device.c clears the eyes nobody drew: the stub)
