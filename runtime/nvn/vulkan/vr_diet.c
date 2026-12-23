@@ -28,6 +28,7 @@
 #define KEEP_FRAMES 4                      // learned textures not seen again for this many frames are forgotten
 
 extern uint64_t renderer_exec_frame(void);
+extern uint64_t interp_replay_salt(void);  // (interp.h)
 
 bool vr_diet(int what) {
     static int mask = -1;
@@ -89,9 +90,11 @@ bool vr_diet_wants(uint64_t h, const NvnTexture *rt) {
 DietAct vr_diet_draw(uint64_t h, int eye, NvnTexture *rt, bool fixed, int ntex, NvnTexture *const *tex) {
     DietAct a = {DIET_DRAW, NULL, NULL, NULL};
     if (eye < 0 || eye > 1 || !rt) return a;
-    uint64_t f = renderer_exec_frame();
+    // (an in-between runs under a frame number of its own, far off: what was learned ages by its frame's. By its own, one in-between
+    // made it all forgotten, and every frame of the overworld drew the chain and made the full-size copy again)
+    uint64_t f = renderer_exec_frame(), fr = f - interp_replay_salt();
     if (dbg < 0) dbg = getenv("LARECOMP_LOG_DIET") ? 400 : 0;
-    if (f != dw_frame && eye == 0) dw_frame = f, ndw = 0, forget_old(f);
+    if (f != dw_frame && eye == 0) dw_frame = f, ndw = 0, forget_old(fr);
     if (eyest[eye].f != f) eyest[eye].f = f, eyest[eye].moved = -1, eyest[eye].restored = eyest[eye].done = 0;
     int m = eyest[eye].moved;
     if (h == FS_DOF_DOWN) {
@@ -106,13 +109,13 @@ DietAct vr_diet_draw(uint64_t h, int eye, NvnTexture *rt, bool fixed, int ntex, 
             return a;
         }
         if (eye == 0) {
-            chain_note(tex[1], f);
-            chain_note(tex[3], f);
+            chain_note(tex[1], fr);
+            chain_note(tex[3], fr);
             for (int i = ndw - 1; i >= 0; i--)  // (in reverse: a draw's source is an earlier draw's target)
-                if (chain_find(dw[i].rt) >= 0 && dw[i].src != s) chain_note(dw[i].src, f);
+                if (chain_find(dw[i].rt) >= 0 && dw[i].src != s) chain_note(dw[i].src, fr);
             int p = pair_of_s(s);
             if (p < 0 && npair < 4) p = npair++, pair[p].s = s;
-            if (p >= 0) pair[p].o = rt, pair[p].f = f;
+            if (p >= 0) pair[p].o = rt, pair[p].f = fr;
             static int logged;
             if (!logged++) LOG("[diet] tilt-shift composite left out; %d downsample targets learned\n", nchain);
         }
@@ -120,6 +123,9 @@ DietAct vr_diet_draw(uint64_t h, int eye, NvnTexture *rt, bool fixed, int ntex, 
         if (!(m >= 0 && pair[m].s == s && pair[m].o == rt && !eyest[eye].restored)) a.copy_from = s, a.copy_to = rt;
         a.act = DIET_SKIP;
         eyest[eye].done = 1;
+        static uint64_t all, copies;
+        all++, copies += a.copy_from != NULL;
+        if (all == 200 || all % 3000 == 0) LOG("[diet] tilt-shift: %llu composites left out, %llu of them with a copy in their place\n", (unsigned long long)all, (unsigned long long)copies);
     } else if (m >= 0 && !eyest[eye].restored && !eyest[eye].done) {
         bool reads = false;
         for (int i = 0; i < ntex && i < 4; i++) reads |= tex[i] == pair[m].s;
