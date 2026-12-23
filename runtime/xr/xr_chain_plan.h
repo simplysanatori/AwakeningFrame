@@ -2,7 +2,7 @@
 // time: the 17th xrCreateSwapchain returned XR_ERROR_LIMIT_REACHED (2026-12-22), and one destroyed made room for another.
 // In that session the third pair (xr_pair_third) took the last places before the in-between images were asked for, and
 // what was refused once was never asked for again.
-// Header-only so tools/test_xr_chains.c can run through the combinations without a session.
+// Run through at every rate by tools/test_xr_chains.c.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

@@ -71,8 +71,8 @@ static inline int xr_eye_chain(const XrChain c[2], int eye) { return c[0].layers
 #define XR_LEADS_LONG 256  // (while in-betweens are made: each set and each in-between counts, so about two seconds)
 #define XR_LEAD_NONE (-1000)
 // Pairs of swapchains (HUD + two eyes, and the re-shown refreshes' images): one shown, one waiting for its refresh. The
-// third is made only where game frames are shown for an uneven number of refreshes with in-betweens (xr_pair_third): a
-// second set waits there (XR_QUEUE)
+// third is made only where game frames are shown for an uneven number of refreshes with in-betweens, and only if it leaves
+// room for their images (xr_pair_third, xr_chain_plan.h): a second set waits there (XR_QUEUE)
 #define XR_PAIRS 3
 #define XR_QUEUE 2
 #define XR_RESHOW_MAX 3     // re-shown refreshes a set carries images for (four refreshes a frame: the 30 FPS hold at 120 Hz)

@@ -532,10 +532,10 @@ parts of one of 128 x 512 (`xr_pointer.c`). What there is:
 |---|---|---|---|
 | at the start: two pairs of HUD and eyes, the small images | 5 | 7 | 9 |
 | 120 Hz, game at 60 | 7 | 11 | 13 |
-| 90 Hz, game at 60 | 10 | 11, no third pair | 18, the last 2 refused |
-| 90 Hz, game at 30 | 9 | 15 | 17, the last refused |
-| 90 Hz, 60 then 30 or 30 then 60 in one session | 12 | 15 | 24 |
-| 120 Hz, game at 30 | 11 | 15, no third in-between | 21 |
+| 90 Hz, game at 60 | 10 | 11, no third pair | 18 wanted |
+| 90 Hz, game at 30 | 9 | 15 | 17 wanted |
+| 90 Hz, 60 then 30 or 30 then 60 in one session | 12 | 15 | 24 wanted |
+| 120 Hz, game at 30 | 11 | 15, one pair with 1 in-between of 3 | 21 wanted |
 
 - Each eye is drawn through a 2D view of its own layer (`XrEyeTarget.view`, `.layer` for barriers), at 0,0 of an image of the
   size it always had, so the present, the edge pass and the redraws are the same as with an image an eye, nothing bleeds

@@ -160,7 +160,8 @@ float xr_bfi_gain(void);
 int xr_reshow_times(int64_t times[4]);
 // The views for refresh k (1..3) of those, from one xrLocateViews at times[k] in the set's space.
 bool xr_reshow_views(int k, XrEyeView out[2]);
-// Eye `eye`'s image for refresh k (its own swapchains, made on the first call for k: the memory of 2 eyes a pair).
+// Eye `eye`'s image for refresh k (in swapchains of its own, made when first asked for; false: the
+// runtime gives none, or no image).
 // eye -1: both eyes as the two layers of one image (LARECOMP_XR_REPROJ_MV); the view is then a 2D_ARRAY view.
 bool xr_reshow_target(int k, int eye, XrEyeTarget *out);
 // Both eyes of refresh k are recorded into submission `seq` (one after the set's own: device.c vk_frame_end, before
