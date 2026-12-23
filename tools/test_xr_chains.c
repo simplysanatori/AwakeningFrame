@@ -4,7 +4,7 @@
 // Every picture is remembered by swapchain, image and layer with the eye and the display time it was drawn for, so each
 // xrEndFrame says what the headset would show: the right eye, the pose it was drawn with, a picture of that refresh's own.
 // At 90 and 120 Hz with the game at 60 and 30, both eyes in one swapchain and one an eye, a runtime that refuses array
-// swapchains, a change of the game's rate at 90 Hz, and limits below 16.
+// swapchains, a change of the game's rate at 90 Hz, a hold at 30 that comes and goes, and limits below 16.
 // Build + run: tools/test_xr_chains.sh. The same with the game and a real device: MOCK_XR_MAX_SWAPCHAINS (tools/xrmock).
 #include <math.h>
 #include <semaphore.h>
@@ -221,7 +221,7 @@ __thread bool xr_rt_call;
 #define DEF(n) PFN_##n p_##n;
 XR_FUNCS(DEF)
 static uint64_t seq;
-static int vsyncs, lock30;
+static int vsyncs, lock30, held30, pacer_told;
 bool xr_ok_(XrResult r, const char *what) { return XR_SUCCEEDED(r) || (LOG("[xr] %s failed: %d\n", what, r), false); }
 bool xr_time_to_plat(XrTime t, int64_t *ns) { return *ns = t, true; }
 bool xr_session_create(void) { return true; }
@@ -248,8 +248,9 @@ void plat_thread_perf_core(int what) { (void)what; }
 bool edge_passthrough_wanted(void) { return false; }
 bool pace_is_slow(void) { return false; }
 bool pace_target_30(void) { return false; }
-void pace_xr_frame_ms(double ms) { (void)ms; }
-void pace_xr_lock(int fps) { lock30 = fps == 30; }
+bool pace_held_30(void) { return lock30 || held30; }
+void pace_xr_frame_ms(double ms) { (void)ms, pacer_told++; }
+void pace_xr_lock(int fps) { lock30 = fps == 30, pacer_told++; }
 void vi_external_vsync(uint64_t t) { (void)t, vsyncs++; }
 static const char *root;
 const char *rt_data_root(void) { return root; }
@@ -264,7 +265,7 @@ static void game(void) {
     static uint64_t id;
     static XrEyeView ev[2];
     if (!game_waits) {
-        if (vsyncs - at < 1 + lock30) return;
+        if (vsyncs - at < 1 + (lock30 || held30)) return;
         at = vsyncs;
         if (!xr_latch_views_id(ev, &id)) return;
     }
@@ -284,7 +285,7 @@ static void game(void) {
     bool hidden = false;
     int n = xr_ib_due(times, &latch, &hidden);
     if (!xr_ib_room()) return;
-    for (int k = 1; k < n; k++) {
+    for (int k = 1; k < n && k < (int)ceilf(xr_refreshes_avg() - 0.01f); k++) {
         XrEyeTarget t[2];
         bool both = xr_ib_target(k, 0, &t[0]) && xr_ib_target(k, 1, &t[1]);
         XrEyeView v[2];
@@ -294,15 +295,16 @@ static void game(void) {
     }
 }
 
-static double play(double secs) {  // (its first second is not counted); the share of refreshes with a picture of their own
+static double play_from(double secs, double from) {  // (counted from there on); the share of refreshes with a picture of their own
     memset(&seen, 0, sizeof seen);
     for (int r = 0; r < (int)(secs * hz); r++) {
-        seen.count = r >= hz;
+        seen.count = r >= (int)(from * hz);
         step(), game();
     }
     if (seen.eyes + seen.black < seen.refreshes) bad("a refresh without the eyes");
     return seen.refreshes ? (double)seen.own / seen.refreshes : 0;
 }
+static double play(double secs) { return play_from(secs, 1); }
 static void start(int rate, int fps) {
     sem_init(&go, 0, 0), sem_init(&back, 0, 0);
     hz = rate;
@@ -395,6 +397,36 @@ int main(int argc, char **argv) {
                 double c = play(8);
                 SAY(", 90 Hz, game at %d, then %d, then %d: %d swapchains, %d refused, %.1f / %.1f / %.1f%%", first, 90 - first, first, peak, refusals, 100 * a, 100 * b, 100 * c);
                 ok = peak <= 16 && !refusals && a > 0.99 && b > 0.99 && c > 0.99;
+            });
+    // the pacer holds the game at 30 where the display's rate gives 60, and lets it go: four refreshes a frame at 120 Hz, three at
+    // 90, each with a picture of its own, a few refreshes at a change aside; the pacer is not told (it would end its hold)
+    for (int way = 0; way < 2; way++)
+        for (int rate = 90; rate <= 120; rate += 30)
+            CASE(way ? "one an eye" : "both eyes in one", way, {
+                start(rate, 60);
+                bool all = rate == 90 || !way;  // (one an eye at 120 Hz: the last of four has none, as above)
+                double a = play(8);
+                int told = pacer_told;
+                held30 = 1;
+                play_from(1, 0);
+                int in = seen.refreshes - seen.own;
+                double b = play(8);
+                float refr = xr_refreshes_avg();
+                held30 = 0;
+                play_from(1, 0);
+                int out = seen.refreshes - seen.own;
+                double c = play(8);
+                ok = a > 0.99 && c > 0.99 && (all ? b > 0.99 : fabs(b - 0.75) < 0.01) && refr == rate / 30 && xr_refreshes_avg() == xr_refreshes_unheld() && pacer_told == told &&
+                     peak <= 16 && (!all || in <= 6) && out <= 6;
+                int most = 0;
+                for (int i = 0; i < 40 && all; i++) {  // (many of them, on every refresh of the cadence)
+                    held30 = !held30;
+                    play_from(0.5 + i * 0.011, 0);
+                    if (seen.refreshes - seen.own > most) most = seen.refreshes - seen.own;
+                }
+                SAY(", %d Hz, game at 60, held at 30, at 60: %.0f refreshes a frame held, %d swapchains, %.1f / %.1f / %.1f%%; without one of their own at the change %d and %d, at most %d in 40",
+                    rate, refr, peak, 100 * a, 100 * b, 100 * c, in, out, most);
+                ok &= most <= 6 && pacer_told == told;
             });
     CASE("room for 8", false, {  // (the in-betweens' come first, and no half of a third pair stays)
         limit = 8;

@@ -124,15 +124,19 @@ static _Atomic int g_per_frame = 2;  // (xr_refreshes_per_frame: the XR thread's
 int xr_refreshes_per_frame(void) { return atomic_load(&g_per_frame); }
 static _Atomic float g_per_frame_avg = 2;  // (on average: 1.5 at 90 Hz with the game at 60)
 float xr_refreshes_avg(void) { return atomic_load(&g_per_frame_avg); }
+static _Atomic float g_per_frame_60 = 2;  // (the same without a hold at 30 that can end: xr.h)
+float xr_refreshes_unheld(void) { return atomic_load(&g_per_frame_60); }
 static _Atomic int g_uneven;  // (game frames are shown for one refresh more or less in turn: 90 Hz at 60 FPS, 72, 80, 144)
-// The last vsyncs' target times (XrSet.vref) and how many refreshes on the game's next frame comes (mu)
+// The last vsyncs' target times (XrSet.vref) and how many refreshes on the game's next frame comes: [1] with the game at 30,
+// [0] at 60 (mu; both, for a hold that begins or ends between the vsync and the frame's images)
 #define XR_VSYNCS 8
-static struct { XrTime t; int n; } g_vsyncs[XR_VSYNCS];
+static struct { XrTime t; int n[2]; } g_vsyncs[XR_VSYNCS];
 static int g_vsync_i;
+static _Atomic bool g_held30;  // (the game runs at 30: the display's rate, or a hold)
 int xr_refreshes_of(XrTime vref) {
     int n = 0;
     pthread_mutex_lock(&g_xr.mu);
-    for (int i = 0; i < XR_VSYNCS && vref; i++) if (g_vsyncs[i].t == vref) n = g_vsyncs[i].n;
+    for (int i = 0; i < XR_VSYNCS && vref; i++) if (g_vsyncs[i].t == vref) n = g_vsyncs[i].n[atomic_load(&g_held30)];
     pthread_mutex_unlock(&g_xr.mu);
     return n > 0 ? n : xr_refreshes_per_frame();
 }
@@ -834,7 +838,7 @@ static void *xr_thread(void *arg) {
         // the GPU frame does not fit 60, the pacer's 120 Hz budgets kept. The VR tab's Refresh Rate changes the 90 Hz
         // choice while the game runs (xr_set_game_fps).
         static HzCadence cad;
-        static bool held30;
+        static HzRule rule;
         static bool bfi_rate;  // (LARECOMP_XR_BFI) a 60 FPS frame on two refreshes, evenly: 120 Hz (119.88), not held at 30
         {
             static int locked_key = -1;
@@ -843,17 +847,14 @@ static void *xr_thread(void *arg) {
             if (test30 < 0) test30 = getenv("LARECOMP_XR_FPS") && atoi(getenv("LARECOMP_XR_FPS")) == 30;
             int fr = __atomic_exchange_n(&g_fps_req, -1, __ATOMIC_ACQ_REL);
             if (fr >= 0 && (fr == 60) != (test60 == 1)) test60 = fr == 60, LOG("[xr] game frame rate at 90 Hz: %s (VR settings)\n", test60 ? "60 fps (test)" : "30 fps");
-            HzRule rule = hz_rule(g_xr.display_hz, test60 ? 60 : test30 ? 30 : 0);
             int key = (int)lroundf(g_xr.display_hz * 10) * 4 + test60 * 2 + test30;
             if (key != locked_key) {
+                rule = hz_rule(g_xr.display_hz, test60 ? 60 : test30 ? 30 : 0);
                 pace_xr_lock(rule.hold30 ? 30 : 0);
                 pace_xr_frame_ms(rule.frame_ms);
                 hz_cadence_set(&cad, &rule);
                 float per = rule.hold30 ? g_xr.display_hz / 30 : g_xr.display_hz / 60;
-                atomic_store(&g_per_frame, (int)ceilf(per - 0.01f));
-                atomic_store(&g_per_frame_avg, per);
-                atomic_store(&g_uneven, !rule.even && !rule.hold30);
-                held30 = rule.hold30;
+                atomic_store(&g_per_frame_60, per);
                 bfi_rate = rule.even && !rule.hold30 && fabsf(per - 2.0f) < 0.05f;
                 if (test60) LOG("[xr] test: 60 fps at %.0f Hz (uneven cadence)\n", g_xr.display_hz);
                 if (test30 && rule.hold30) LOG("[xr] test: the game held at 30 fps (LARECOMP_XR_FPS=30)\n");
@@ -862,8 +863,24 @@ static void *xr_thread(void *arg) {
                 else LOG("[xr] display at %.0f Hz: the game %s fps, %d or %d refreshes a frame (uneven: 120 Hz gives 60 fps "
                          "and 90 Hz 30 fps evenly)\n", g_xr.display_hz, rule.hold30 ? "held at 30" : "at 60", (int)per,
                          (int)per + 1);
-                locked_key = key;
             }
+            // How long a frame is shown: by that rate, and while the game is held at 30 at a rate that gives 60 (the pacer's
+            // hold, the FPS target: pace_held_30) for the refreshes of 30: 4 at 120 Hz, 3 at 90. The
+            // pacer isn't told: its budgets stay those of 60, and a call would start its judgement over and end the hold.
+            // LARECOMP_XR_HOLD_CADENCE=0: a hold counts as 60 here, as before (one in-between a frame at 120 Hz, the last two
+            // refreshes with an older picture).
+            static int follow = -1;
+            if (follow < 0) follow = !getenv("LARECOMP_XR_HOLD_CADENCE") || atoi(getenv("LARECOMP_XR_HOLD_CADENCE")) != 0;
+            bool held = rule.hold30 || (follow && pace_held_30()), was = atomic_load(&g_held30);
+            if (key != locked_key || held != was) {
+                float per = held ? g_xr.display_hz / 30 : g_xr.display_hz / 60;
+                atomic_store(&g_per_frame, (int)ceilf(per - 0.01f));
+                atomic_store(&g_per_frame_avg, per);
+                atomic_store(&g_uneven, !rule.even && !held);
+                atomic_store(&g_held30, held);
+                if (key == locked_key) LOG("[xr] the game %s: %.3g refreshes a frame\n", held ? "held at 30 fps" : "at 60 fps again", per);
+            }
+            locked_key = key;
         }
         {   // Black Frame Insertion (LARECOMP_XR_BFI): armed at 120 Hz with a 60 FPS game, flashing while the game gives
             // 60; otherwise every refresh shows the set, as off (said once a change)
@@ -899,7 +916,7 @@ static void *xr_thread(void *arg) {
         if (hz_cadence_step(&cad, step, n_ref < 1 ? 1 : (int)n_ref)) {
             pthread_mutex_lock(&g_xr.mu);
             g_vsyncs[g_vsync_i].t = fs.predictedDisplayTime + 2 * period;
-            g_vsyncs[g_vsync_i].n = hz_cadence_next(&cad, period, held30 ? 2 : 1);
+            for (int h = 0; h < 2; h++) g_vsyncs[g_vsync_i].n[h] = hz_cadence_next(&cad, period, 1 + h);
             g_vsync_i = (g_vsync_i + 1) % XR_VSYNCS;
             pthread_mutex_unlock(&g_xr.mu);
             atomic_store(&g_xr.target_time, fs.predictedDisplayTime + 2 * period);

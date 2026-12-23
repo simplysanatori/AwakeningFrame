@@ -165,7 +165,7 @@ bool pace_target_30(void) {
 #endif
 }
 
-static bool hold_30(bool on) {
+static bool hold_30_now(bool on) {
     if (__atomic_load_n(&xr_lock_fps, __ATOMIC_RELAXED) == 30) on = true;  // (the VR mode's 30/90: held for good)
     static bool held;
     on = on || pace_target_30();  // (the FPS target: held whatever the pacer measures)
@@ -186,6 +186,13 @@ static bool hold_30(bool on) {
     }
     return held;
 }
+static int held_30;
+static bool hold_30(bool on) {
+    bool h = hold_30_now(on);
+    __atomic_store_n(&held_30, h, __ATOMIC_RELEASE);
+    return h;
+}
+bool pace_held_30(void) { return __atomic_load_n(&held_30, __ATOMIC_ACQUIRE); }
 
 // The held 30 fps mode's present interval (see above): called last in each frame's pace_frame, after its present. The
 // game then waits for the next vsync (a frame that took 20 ms is shown 33 ms after the one before it: the wait is
