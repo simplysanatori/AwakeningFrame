@@ -1,7 +1,7 @@
 // The VR mode's fit into the GPU's time (runtime/nvn/vr_fit.h): level loads left out, a half second's time from frames
 // that are read as short and long in turn, and the eyes' width (down, up, staying down after going up was too much) on simulated scenes;
 // the in-between frames' rule: what they take of 60 and of 30, their GPU time against the ones it is the time of, the decision
-// after a change.
+// after a change, and the hold at 30 for them (few changes, whatever the scenes do).
 // Build + run: clang -std=gnu11 -O1 -Iruntime tools/test_vr_fit.c -lm -o build/test-vr-fit && build/test-vr-fit
 #include <stdio.h>
 
@@ -32,6 +32,35 @@ static double share(double G, double r, double refr) {
     VrIbCost c = {G, r * G, 4, 2};
     return fmax(vr_ib_gpu_share(&c, refr, PER, 1, 1.5), vr_ib_cpu_share(&c, refr, PER, 1));
 }
+// The game for `secs` in areas from `scene` (its G at time t, the area's number): the hold's changes, the most in one area within
+// 20 s, and how long 30 lasted; one half second of frames at 60, a second at 30, as the rule's
+typedef struct { int changes, in20; double at30, first; } Held;
+static Held hold_run(double secs, double r, double (*scene)(double t, uint64_t *area)) {
+    VrHold h = {0};
+    Held o = {.first = -1};
+    static struct { double t; uint64_t area; } c[1000];
+    for (double t = 0.5; t < secs; t += h.on ? 1 : 0.5) {
+        uint64_t area = 1;
+        double G = scene(t, &area);
+        bool was = h.on;
+        if (was) o.at30 += 1;
+        if (vr_hold_next(&h, t, area, share(G, r, 1.5), share(G, r, 3)) == was) continue;
+        if (o.first < 0) o.first = t;
+        c[o.changes].t = t, c[o.changes++].area = area;
+        int n = 0;
+        for (int i = 0; i < o.changes; i++) n += c[i].area == area && t - c[i].t < 20;
+        if (n > o.in20) o.in20 = n;
+    }
+    return o;
+}
+static double in_band(double t, uint64_t *area) { return (void)t, (void)area, 10.4; }                  // (fits at 30 only)
+static double heavy(double t, uint64_t *area) { return (void)t, (void)area, 11.5; }                    // (at neither)
+static double then_light(double t, uint64_t *area) { return (void)area, t < 30 ? 10.4 : 7; }
+static double then_near(double t, uint64_t *area) { return (void)area, t < 30 ? 10.4 : 9.8; }          // (fits at 60, no room)
+static double swaps(double t, uint64_t *area) { return (void)area, (int)(t / 5) & 1 ? 7 : 10.4; }      // (one area)
+static double walk(double t, uint64_t *area) { return *area = 1 + ((int)(t / 5) & 1), *area == 1 ? 10.4 : 7; }  // (two, back and forth)
+static double then_heavier(double t, uint64_t *area) { return (void)area, t < 30 ? 10.4 : 12; }
+
 int main(void) {
     // as measured on the Frame: Mabe Village with in-between frames made, the forest, Marin and Tarin's house, Tail Cave
     const Scene mabe = {7.7, 1.35}, forest = {6.7, 1.6}, house = {2.7, 1.3}, cave = {3.7, 1.6};
@@ -169,6 +198,26 @@ int main(void) {
     check(fabs(ib.back_at - 70) < 0.01 && k > 4, "back there with room, not before the wait is over");
     ib.back_at = 70, ib.hold = 3, vr_ib_next(&ib, 71, 1.2, 0.7, false, 0.85, true, false), vr_ib_next(&ib, 72, 1.2, 0.7, false, 0.85, true, false);
     check(!ib.made && ib.hold == 6, "over again right after: twice the wait");
+
+    // the hold at 30 for them
+    Held o1 = hold_run(120, 0.85, in_band);
+    check(o1.changes == 1 && o1.first <= 2.6, "they fit at 30 only: held after two seconds or so, and it stays");
+    o1 = hold_run(120, 0.85, heavy);
+    check(o1.changes == 0, "they fit at neither: the game stays at 60");
+    o1 = hold_run(120, 1.0, in_band);
+    check(o1.changes == 0, "one costs a whole frame: 30 gains nothing, the game stays at 60");
+    o1 = hold_run(120, 0.85, then_light);
+    check(o1.changes == 2 && o1.at30 > 28 && o1.at30 < 36, "lighter after 30 s: 60 again within a few seconds");
+    o1 = hold_run(120, 0.85, then_near);
+    check(o1.changes == 1, "a little lighter, no room to spare: it stays at 30");
+    o1 = hold_run(120, 0.85, then_heavier);
+    check(o1.changes == 2, "too heavy at 30 as well: 60 again, and no way back there");
+    o1 = hold_run(600, 0.85, swaps);
+    printf("     light and heavy every 5 s in one area: %d changes in ten minutes, at most %d within 20 s\n", o1.changes, o1.in20);
+    check(o1.in20 <= 2 && o1.changes <= 24, "there and back at most once in 20 s in one area, and less and less often");
+    o1 = hold_run(600, 0.85, walk);
+    printf("     back and forth between two areas every 5 s: %d changes in ten minutes, at most %d in one of them within 20 s\n", o1.changes, o1.in20);
+    check(o1.in20 <= 2 && o1.changes <= 24, "nor by walking between two areas");
 
     printf("%s\n", failed ? "FAILED" : "all passed");
     return failed != 0;

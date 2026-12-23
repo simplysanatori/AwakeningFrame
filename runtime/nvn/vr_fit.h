@@ -170,3 +170,37 @@ static inline int vr_ib_next(VrIb *s, double now, double gpu, double cpu, bool l
     s->made = true, s->back_at = now, s->over = s->under = 0;
     return left ? VR_IB_AGAIN : VR_IB_BEGIN;
 }
+
+// ---- (LARECOMP_XR_INBETWEEN_HOLD30) 90 Hz with the game at 60, where they don't fit: the game held at 30, three refreshes a frame
+// each with a picture of its own, and back to 60 where they fit there with room. at60, at30: the larger share of the two above at
+// either rate, once a half second of the world (a second at 30). To 30 after four in a row that fit there only; back after four in a
+// row at VR_HOLD_ROOM of 60's time, or over 30's. Changes are seen, so there are few: in one area neither comes again within
+// VR_HOLD_AREA_S of the last time it did, and 30 lasts VR_HOLD_S at least, twice as long each time it follows a return within
+// half a minute (a minute at most).
+#define VR_HOLD_ROOM 0.85
+#define VR_HOLD_FITS 0.98
+#define VR_HOLD_AREA_S 20
+#define VR_HOLD_S 10
+#define VR_HOLD_AREAS 32
+typedef struct {
+    bool on;
+    int votes;
+    double since, least;  // the last change; how long 30 lasts at least
+    struct { uint64_t area; double down, up; } at[VR_HOLD_AREAS];
+    unsigned n;
+    uint64_t area;        // the votes'
+} VrHold;
+static inline bool vr_hold_next(VrHold *h, double now, uint64_t area, double at60, double at30) {
+    int i = 0, n = h->n < VR_HOLD_AREAS ? (int)h->n : VR_HOLD_AREAS;
+    while (i < n && h->at[i].area != area) i++;
+    if (i == n) i = h->n++ % VR_HOLD_AREAS, h->at[i].area = area, h->at[i].down = h->at[i].up = -1e9;
+    if (area != h->area) h->area = area, h->votes = 0;
+    bool want = h->on ? at60 <= VR_HOLD_ROOM || at30 > 1 : at60 > 1 && at30 <= VR_HOLD_FITS;
+    h->votes = want ? h->votes + 1 : 0;
+    if (h->votes < 4) return h->on;
+    if (h->on ? now - h->since < h->least || now - h->at[i].up < VR_HOLD_AREA_S : now - h->at[i].down < VR_HOLD_AREA_S) return h->on;
+    if (h->on) h->at[i].up = now;
+    else h->least = h->since > 0 && now - h->since < 30 ? fmin(60, 2 * h->least) : VR_HOLD_S, h->at[i].down = now;
+    h->on = !h->on, h->since = now, h->votes = 0;
+    return h->on;
+}

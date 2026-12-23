@@ -865,7 +865,7 @@ static void *xr_thread(void *arg) {
                          (int)per + 1);
             }
             // How long a frame is shown: by that rate, and while the game is held at 30 at a rate that gives 60 (the pacer's
-            // hold, the FPS target: pace_held_30) for the refreshes of 30: 4 at 120 Hz, 3 at 90. The
+            // hold, the FPS target, the in-between frames': pace_held_30) for the refreshes of 30: 4 at 120 Hz, 3 at 90. The
             // pacer isn't told: its budgets stay those of 60, and a call would start its judgement over and end the hold.
             // LARECOMP_XR_HOLD_CADENCE=0: a hold counts as 60 here, as before (one in-between a frame at 120 Hz, the last two
             // refreshes with an older picture).

@@ -151,6 +151,7 @@ int pace_cpu_frames(void) { return ncpu; }
 static int xr_lock_fps;  // pace_xr_lock
 static int xr_frame_us;  // pace_xr_frame_ms (0: not the VR mode's 60)
 static int xr_changes;   // (calls of the two in the VR mode: pace_frame judges afresh)
+static int xr_ib_hold;   // pace_xr_ib_hold
 // FPS target (Video settings, Dynamic resolution's: settings_fps_target): 30 keeps the game in its 30 fps mode, and
 // "30 outdoors, 60 indoors" does it in the overworld (the level Field: Mabe Village, the beaches, the forest...) and
 // not in houses, caves and dungeons. 60 is the pacer's own choice as before. Dynamic resolution follows the same
@@ -167,6 +168,7 @@ bool pace_target_30(void) {
 
 static bool hold_30_now(bool on) {
     if (__atomic_load_n(&xr_lock_fps, __ATOMIC_RELAXED) == 30) on = true;  // (the VR mode's 30/90: held for good)
+    if (__atomic_load_n(&xr_ib_hold, __ATOMIC_RELAXED)) on = true;         // (its in-between frames': while they want it)
     static bool held;
     on = on || pace_target_30();  // (the FPS target: held whatever the pacer measures)
     static uint8_t saved;
@@ -418,6 +420,9 @@ static void xr_changed(int to) {
 void pace_xr_lock(int fps) { xr_changed(fps), __atomic_store_n(&xr_lock_fps, fps, __ATOMIC_RELAXED); }
 // The VR mode at 100 Hz and up: a game frame at 60 is ms long (two refreshes); 0: not that mode (see PACE_VR_GPU)
 void pace_xr_frame_ms(double ms) { xr_changed((int)(ms * 1000)), __atomic_store_n(&xr_frame_us, (int)(ms * 1000), __ATOMIC_RELAXED); }
+// The VR mode's in-between frames want the game at 30 (inbetween.c, LARECOMP_XR_INBETWEEN_HOLD30): held as by the lock, nothing
+// judged meanwhile, but no change of the display's rate: a hold of the pacer's own is there again after it, with its backoff.
+void pace_xr_ib_hold(bool on) { __atomic_store_n(&xr_ib_hold, on, __ATOMIC_RELEASE); }
 bool pace_xr_free(void) { return __atomic_load_n(&xr_frame_us, __ATOMIC_RELAXED) > 0; }
 
 bool pace_is_slow(void) { return pace_slow; }
@@ -586,6 +591,21 @@ void pace_frame(void) {
         }
         xr_seen = xc;
     }
+    int ib_hold = __atomic_load_n(&xr_ib_hold, __ATOMIC_ACQUIRE);
+    {   // (pace_xr_ib_hold: the frames before the change say nothing about those after it)
+        static int ib_seen;
+        if (ib_hold != ib_seen && on) {
+            LOG("[pace] VR: the game %s\n", ib_hold ? "held at 30 for the in-between frames: nothing judged while it is"
+                                                    : pace_slow ? "no longer held for the in-between frames, the pacer's hold goes on"
+                                                                : "no longer held for the in-between frames");
+            clear = calm = cpu_clear = try_n = 0, scene = 0, gpu_said = 0;
+            nover = nbusy = ncpu = 0;
+            memset(over, 0, sizeof over);
+            memset(recent, 0, sizeof recent);
+            pace_hitch("a change of the game's rate");
+        }
+        ib_seen = ib_hold;
+    }
     if (__atomic_exchange_n(&try_60, 0, __ATOMIC_ACQ_REL) && on && pace_slow) {  // (see above)
         LOG("[pace] dynamic resolution looks for 60: trying 60\n");
         pace_slow = late_hold = trying = false, back_at = now, try_back = true, gpu_back = gpu_avg;
@@ -643,8 +663,8 @@ void pace_frame(void) {
     }
     // The VR mode's lock at 30 (pace_xr_lock: 90 Hz): the game is held for good, and its frames are 33 ms long because it
     // is - counted as shown late, they started holds of the pacer's own and backed them off (see the change above).
-    // Nothing is judged until the lock ends.
-    if (__atomic_load_n(&xr_lock_fps, __ATOMIC_RELAXED) == 30) {
+    // Nothing is judged until the lock ends. The same for the in-between frames' (pace_xr_ib_hold).
+    if (__atomic_load_n(&xr_lock_fps, __ATOMIC_RELAXED) == 30 || ib_hold) {
         if (!on) return;
         hold_cadence(hold_30(pace_slow), bl);
         return;

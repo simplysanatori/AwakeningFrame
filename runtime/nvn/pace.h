@@ -27,6 +27,8 @@ void pace_xr_lock(int fps);
 void pace_xr_frame_ms(double ms);
 // (each call of the two in the VR mode is taken as a change of the display's rate or of the VR tab's choice: the hold,
 // its backoff and the frames counted start over, 60 gets a fresh try; call them on a change only)
+// any thread: the game at 30 while the VR mode's in-between frames want it (inbetween.c, LARECOMP_XR_INBETWEEN_HOLD30)
+void pace_xr_ib_hold(bool on);
 // any thread: whether the game runs in its 30 fps mode now, by any of these holds or the FPS target (the pacer's own alone:
 // pace_is_slow)
 bool pace_held_30(void);

@@ -51,6 +51,9 @@
 //   the game's, Table Edge, Surroundings or the In-between Frames row the first half second of the world decides alone, the holds
 //   and the areas noted before it forgotten; the same when the game goes to 30 or back by a hold (the pacer's, the FPS target's),
 //   whose two rates keep their noted areas apart (`changed`). LARECOMP_XR_INBETWEEN_RULE=old: none of this, as before.
+//   LARECOMP_XR_INBETWEEN_HOLD30=1 (off): at 90 Hz with the game set to 60 they have the game held at 30 where they fit only there
+//   (vr_fit.h vr_hold_next, pace.c pace_xr_ib_hold). It gains little: at 30 a frame may be a twentieth heavier than at 60 where
+//   an in-between costs 0.85 of a frame, no heavier where it costs a whole one.
 //   Where the GPU's clock is known (the Steam Frame) vr_fit.h has its say: level loads left out, times at the top clock,
 //   eyes no narrower than IB_LEAST_WIDTH_FIT while they are made, a frame a little over given longer before they step aside.
 //   LARECOMP_XR_INBETWEEN_TEST_MS=<ms>[,<from>,<to>[,<share>]] (a test) adds ms to the game frame's measured GPU time and that
@@ -68,6 +71,7 @@
 #include "../gpu_clock.h"
 #include "../interp.h"
 #include "../output_scale.h"
+#include "../pace.h"
 #include "../vr_fit.h"
 #include "edge.h"
 #include "record.h"
@@ -115,7 +119,7 @@ static struct {
     int mode;  // what on is: 1, or 2 (LARECOMP_XR_INBETWEEN=2)
     double reserve_ms, test_ms, test_share, lead_ms;
     long test_from, test_to;
-    bool old;  // (LARECOMP_XR_INBETWEEN_RULE=old)
+    bool old, hold30;  // (LARECOMP_XR_INBETWEEN_RULE=old, LARECOMP_XR_INBETWEEN_HOLD30=1)
     bool log, force;  // (force: LARECOMP_XR_INBETWEEN_TEST_FORCE=1, a desktop test: made wherever they are wanted, fit or not)
 } cfg;
 static _Atomic int g_want = -1;  // 0 off, else the mode (-1: the environment's, read once)
@@ -135,6 +139,7 @@ static void cfg_init(void) {
     if (e) sscanf(e, "%lf,%ld,%ld,%lf", &cfg.test_ms, &cfg.test_from, &cfg.test_to, &cfg.test_share);
     e = getenv("LARECOMP_XR_INBETWEEN_RULE");
     cfg.old = e && !strcmp(e, "old");
+    cfg.hold30 = getenv("LARECOMP_XR_INBETWEEN_HOLD30") && atoi(getenv("LARECOMP_XR_INBETWEEN_HOLD30")) > 0;
     e = getenv("LARECOMP_XR_INBETWEEN_LEAD_MS");
     cfg.lead_ms = e ? atof(e) : 0;
     cfg.log = getenv("LARECOMP_XR_INBETWEEN_LOG") != NULL;
@@ -143,6 +148,7 @@ static void cfg_init(void) {
         LOG("[inbetween] %s; compositor's GPU %.1f ms a refresh; test %.1f ms\n",
             atomic_load(&g_want) == 2 ? "every refresh" : atomic_load(&g_want) ? "after the set's first refresh" : "off now", cfg.reserve_ms, cfg.test_ms);
     if (cfg.old) LOG("[inbetween] the old rule (LARECOMP_XR_INBETWEEN_RULE=old)\n");
+    if (cfg.hold30) LOG("[inbetween] at 90 Hz with the game at 60: held at 30 where they fit only there (LARECOMP_XR_INBETWEEN_HOLD30)\n");
 }
 
 void inbetween_set(int on) {
@@ -185,6 +191,7 @@ static struct {
     double fresh_s, last;      // (the log's) since that or a hold changed: seconds and game frames of the world; the last frame's time
     int fresh_n;
     bool held30;               // the game at 30 by a hold that can end
+    VrHold hold;               // (LARECOMP_XR_INBETWEEN_HOLD30)
     VrIbCost cost;             // the last window's (gpu 0: none since the setting)
     uint64_t steps;            // changes so far
     float sx, sy, ax, ay;      // the render scale the frame was drawn at (inbetween_frame_scale)
@@ -272,6 +279,11 @@ static VrIbCost cost_at(double refr, double per, int mode, bool fit, double G, d
     return (VrIbCost){at, ib * (G > 0 ? at / G : 1), cpu, ib_cpu};
 }
 
+// (LARECOMP_XR_INBETWEEN_HOLD30) whether a hold for them can be asked for: 90 Hz, the game set to 60
+static bool hold30_here(void) {
+    return cfg.hold30 && !cfg.old && atomic_load(&g_want) > 0 && fabsf(xr_display_hz() - 90) < 2 && fabsf(xr_refreshes_unheld() - 1.5f) < 0.05f;
+}
+
 // The player or a hold at 30 changed what a frame costs or how long it is shown: decided afresh, on the first half second of
 // the world after it (vr_ib_changed). The places they stepped aside in are forgotten where the player did it; the two rates of a hold
 // keep theirs apart (S.area). What they cost is known when only the rate changed: where that is over the time there is
@@ -314,6 +326,7 @@ static void rule(void) {
     gpu_clock_note(output_scale_vr_width(), clk_game, ib_done, ib_read, fell_now, S.area_frames);
     bool held30 = !cfg.old && xr_refreshes_avg() > xr_refreshes_unheld() + 0.01f;
     if (held30) area ^= 0x9e3779b97f4a7c15ull;
+    if (S.hold.on && !hold30_here()) S.hold = (VrHold){0}, pace_xr_ib_hold(false);
     if (!cfg.old && changed(t, fell_now, held30)) return;
     if (area != S.area) {  // (the window's frames were the area left: a window of the new one decides for it)
         S.area = area;
@@ -408,6 +421,19 @@ static void rule(void) {
         LOG("[inbetween] decided afresh after %.2f s, %d frames: %s; GPU %.0f%%, render thread %.0f%% of their time for %.3g refreshes\n",
             S.fresh_s, S.fresh_n, S.ib.made ? "made" : want ? "aside" : "off", 100 * gpu_share, 100 * cpu_share, refr);
     S.cost = cost;
+    if (hold30_here()) {
+        double share[2], r[2] = {xr_refreshes_unheld(), xr_display_hz() / 30};
+        for (int i = 0; i < 2; i++) {
+            VrIbCost c = cost_at(r[i], per, mode, fit, gpu_f, ib_gpu, cpu_f, ib_cpu);
+            share[i] = fmax(vr_ib_gpu_share(&c, r[i], per, mode, cfg.reserve_ms), vr_ib_cpu_share(&c, r[i], per, mode));
+        }
+        if (unfinished) share[held30] = fmax(share[held30], 1.01);
+        bool was = S.hold.on, on = vr_hold_next(&S.hold, t, place, share[0], share[1]);
+        if (on != was) {
+            pace_xr_ib_hold(on);
+            LOG("[inbetween] the game %s: they take %.0f%% of the time at 60, %.0f%% at 30\n", on ? "held at 30 for them" : "at 60 again", 100 * share[0], 100 * share[1]);
+        }
+    }
     static uint64_t t_log;
     if (cfg.log && now - t_log > 5000000000ull) {
         double secs = t_log ? (now - t_log) / 1e9 : 0;

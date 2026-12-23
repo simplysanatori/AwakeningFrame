@@ -367,6 +367,24 @@ static int vr_no_try(int holds, int backs, double held_s, double lc, bool end, d
     return holds == 1 && backs == 0 && end;
 }
 
+// The in-between frames' hold (pace_xr_ib_hold) from 10 s to 30 s: the game at 30 for just that time, back at 60 within half a second,
+// and its 33 ms frames start no hold of the pacer's. The other: a hold of the pacer's own (GPU 20 ms from 3 s on) goes on after it
+static double ib_30_s, ib_60_s;  // (the game's time at 30 out of it, and at 60 in it)
+static void vr_ib(double t) {
+    static double last;
+    static bool held;
+    if (t >= 10 && t < 30 && !held) held = true, pace_xr_ib_hold(true);
+    if (t >= 30 && held) held = false, pace_xr_ib_hold(false);
+    if (game_mgr[0x4e2] != pace_held_30()) ib_30_s = 1e9;
+    if (pace_held_30() && !held) ib_30_s += t - last;
+    if (!pace_held_30() && held) ib_60_s += t - last;
+    last = t;
+}
+static void vr_ib_hold(double t, int n, Frame *f) { vr_locked(t, n, f), vr_ib(t); }
+static int vr_ib_held(int holds, int backs, double held_s, double lc, bool end, double secs) { return !holds && ib_30_s < 0.5 && ib_60_s < 0.5; }
+static void vr_ib_over_hold(double t, int n, Frame *f) { f->cpu = 4.5 + noise(1), f->gpu = (t < 3 ? 11 : 20) + noise(1), f->stall = 0, f->wait = 2, vr_ib(t); }
+static int vr_ib_hold_on(int holds, int backs, double held_s, double lc, bool end, double secs) { return holds == 1 && !backs && end && lc < 6; }
+
 static int res_released(int holds, int backs, double held_s, double lc, bool end, double secs) {
     return holds == 2 && backs == 2 && !end && lc >= 25 && lc < 28;  // (back at 60 within a few seconds of the change)
 }
@@ -417,6 +435,10 @@ static const Case cases[] = {
      vr_overload_after_90, vr_held_once, 0, 30},
     {"VR 120 Hz, #811's shape (held by a load's tail, GPU 23 ms at 30): no try at 60 in VR, stays held", 60,
      vr_igpu_downclock, vr_no_try, 2e3 / 120},
+    {"VR 60 fps test at 90 Hz, GPU 11 ms: held at 30 for the in-between frames from 10 s to 30 s, no other hold", 60, vr_ib_hold,
+     vr_ib_held, 1e3 / 60},
+    {"VR 60 fps test at 90 Hz, GPU 20 ms: the pacer's own hold goes on after the in-between frames'", 60, vr_ib_over_hold,
+     vr_ib_hold_on, 1e3 / 60},
     {"#811: integrated GPU 14.5 ms at 60, held by a level load's tail, reads 23 ms at 30 (clocked down): tries 60, stays",
      40, igpu_downclock, igpu_back},
     {"#811: integrated GPU 19 ms at 60, 26 ms at 30: its tries at 60 fail and back off, ends held", 120,
