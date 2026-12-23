@@ -91,6 +91,9 @@
 //                            INTERACTION_PROFILE_CHANGED event once the session is focused; ",<s>:<p>" switches at s seconds.
 //                            Inputs (MOCK_XR_INPUT) reach an action only through a binding of the profile in use
 //   MOCK_XR_NO_LOCAL_FLOOR=1 refuse LOCAL_FLOOR spaces
+//   MOCK_XR_MAX_SWAPCHAINS=<n>  swapchains there can be at a time (16, what SteamVR on the Frame allowed; 0: no limit).
+//                            The next xrCreateSwapchain returns XR_ERROR_LIMIT_REACHED until one is destroyed
+//   MOCK_XR_NO_ARRAYS=1      refuse swapchains with more than one array layer
 //
 // Checks (ERROR lines in the trace and stderr, counted in the summary printed
 // at xrEndSession): call order of xrWaitFrame / xrBeginFrame / xrEndFrame and
@@ -629,7 +632,7 @@ static XrResult XRAPI_CALL mLocateViews(XrSession s, const XrViewLocateInfo* li,
 }
 
 // ---- swapchains -----------------------------------------------------------
-#define MAXSC 64
+#define MAXSC 512
 typedef struct {
     int used, w, h, mips, count, arraySize;
     int64_t format;
@@ -638,11 +641,13 @@ typedef struct {
     int acquired, next, waited;
     int lastReleased;       // image index, -1 none yet
     int everReleased;
-    int releases, probed;   // MOCK_XR_SHIFT: images released so far, and the release last probed
-    int flicked;            // MOCK_XR_FLICK: the release last seen in a layer
+    int releases;           // images released so far
+    int probed[2];          // MOCK_XR_SHIFT: the release last probed, per array layer (one swapchain can hold both eyes)
+    int flicked[2];         // MOCK_XR_FLICK: the release last seen in a layer, the same way
 } Chain;
 static Chain gChains[MAXSC];
-static int gChainCount = 0;
+static int gChainCount = 0;                             // made so far (a handle is never used twice)
+static int gChainsLive = 0, gChainsPeak = 0, gChainsRefused = 0, gChainsMax = 16;
 
 static XrResult XRAPI_CALL mEnumFormats(XrSession s, uint32_t cap, uint32_t* count, int64_t* f) {
     (void)s;
@@ -656,7 +661,10 @@ static XrResult XRAPI_CALL mEnumFormats(XrSession s, uint32_t cap, uint32_t* cou
 }
 static XrResult XRAPI_CALL mCreateSwapchain(XrSession s, const XrSwapchainCreateInfo* ci, XrSwapchain* out) {
     (void)s;
-    if (gChainCount >= MAXSC) return XR_ERROR_LIMIT_REACHED;
+    if (gChainCount >= MAXSC) {
+        xrmock_error("createSwapchain: more than %d made in one session", MAXSC);
+        return XR_ERROR_LIMIT_REACHED;
+    }
     const int64_t* list;
     int n = mockvk_formats(&list), ok = 0;
     for (int i = 0; i < n; i++) ok |= list[i] == ci->format;
@@ -664,6 +672,16 @@ static XrResult XRAPI_CALL mCreateSwapchain(XrSession s, const XrSwapchainCreate
     if (ci->faceCount != 1) return XR_ERROR_FEATURE_UNSUPPORTED;
     if (ci->sampleCount > 1) return XR_ERROR_FEATURE_UNSUPPORTED;
     if (ci->width == 0 || ci->height == 0 || ci->width > 4096 || ci->height > 4096) return XR_ERROR_SIZE_INSUFFICIENT;
+    if (ci->arraySize > 1 && getenv("MOCK_XR_NO_ARRAYS")) {
+        trace("createSwapchain %ux%u array=%u refused (MOCK_XR_NO_ARRAYS)", ci->width, ci->height, ci->arraySize);
+        return XR_ERROR_FEATURE_UNSUPPORTED;
+    }
+    if (getenv("MOCK_XR_MAX_SWAPCHAINS")) gChainsMax = atoi(getenv("MOCK_XR_MAX_SWAPCHAINS"));
+    if (gChainsMax > 0 && gChainsLive >= gChainsMax) {
+        gChainsRefused++;
+        trace("createSwapchain %ux%u array=%u refused: %d there already", ci->width, ci->height, ci->arraySize, gChainsLive);
+        return XR_ERROR_LIMIT_REACHED;
+    }
     Chain* c = &gChains[gChainCount];
     memset(c, 0, sizeof(*c));
     c->w = (int)ci->width;
@@ -681,6 +699,7 @@ static XrResult XRAPI_CALL mCreateSwapchain(XrSession s, const XrSwapchainCreate
           (unsigned long long)ci->usageFlags);
     if (ci->mipCount > 1) xrmock_error("createSwapchain sc%d with %u mip levels: SteamVR on the Frame allocates level 0 only", gChainCount, ci->mipCount);
     c->used = 1;
+    if (++gChainsLive > gChainsPeak) gChainsPeak = gChainsLive;
     if (gShift)  // (MOCK_XR_SHIFT: which swapchain is which; made after xrBeginSession: t >= 0)
         fprintf(gShift, "chain sc=%d w=%d h=%d t=%.4f\n", gChainCount, c->w, c->h, gT0 ? (double)(nowNs() - gT0) / 1e9 : -1.0);
     *out = (XrSwapchain)(uintptr_t)(1000 + gChainCount);
@@ -699,6 +718,7 @@ static XrResult XRAPI_CALL mDestroySwapchain(XrSwapchain sc) {
     mockvk_destroy_images(c->images);
     c->images = NULL;
     c->used = 0;
+    gChainsLive--;
     trace("destroySwapchain sc%d", chainId(sc));
     return XR_SUCCESS;
 }
@@ -835,6 +855,7 @@ static void summary(void) {
     if (gSummaryDone) return;
     gSummaryDone = 1;
     fprintf(stderr, "xrmock: summary: %d errors, %d warnings; %d frames ended\n", gErrors, gWarns, gEnded);
+    fprintf(stderr, "xrmock: swapchains: %d at most at a time, %d made, %d refused by the limit (%d)\n", gChainsPeak, gChainCount, gChainsRefused, gChainsMax);
     if (gShift) fflush(gShift);
     {
         char line[512];
@@ -1230,7 +1251,8 @@ static void shiftLayer(int frame, const XrCompositionLayerProjection* p, XrTime 
         Chain* c = chainOf(p->views[v].subImage.swapchain);
         if (!c) continue;
         rel[v] = c->releases, scid[v] = chainId(p->views[v].subImage.swapchain);
-        if (gShiftProbe && c->releases != c->probed && c->lastReleased >= 0) {
+        int* probed = &c->probed[p->views[v].subImage.imageArrayIndex & 1];
+        if (gShiftProbe && c->releases != *probed && c->lastReleased >= 0) {
             int k = gShiftTag % SHIFT_TAGS;
             // the centre two thirds of the eye
             int w = c->w * 2 / 3, h = c->h * 2 / 3;
@@ -1238,7 +1260,7 @@ static void shiftLayer(int frame, const XrCompositionLayerProjection* p, XrTime 
             if (mockvk_probe_submit(c->images, c->lastReleased, p->views[v].subImage.imageArrayIndex, (c->w - w) / 2, (c->h - h) / 2, w, h, gShiftTag) >= 0) {
                 gShiftMeta[k] = (typeof(gShiftMeta[k])){frame, v, chainId(p->views[v].subImage.swapchain), c->releases, displayTime, located, p->views[v].pose, p->views[v].fov, 1, c->w, c->h};
                 gShiftTag++;
-                c->probed = c->releases;
+                *probed = c->releases;
             }
         }
     }
@@ -1369,8 +1391,9 @@ static void flickLayer(int frame, const XrCompositionLayerProjection* p, XrTime 
     int in = t >= gFlickFrom && t <= gFlickTo;
     for (int v = 0; v < 2; v++) {
         Chain* c = chainOf(p->views[v].subImage.swapchain);
-        if (!c || c->releases == c->flicked || c->lastReleased < 0) continue;
-        c->flicked = c->releases;
+        int* flicked = c ? &c->flicked[p->views[v].subImage.imageArrayIndex & 1] : NULL;
+        if (!c || c->releases == *flicked || c->lastReleased < 0) continue;
+        *flicked = c->releases;
         int seq = ++gFlickSeq[v];
         if (!in || !(gFlickEyes >> v & 1)) continue;
         int k = gFlickTag % FLICK_TAGS;
