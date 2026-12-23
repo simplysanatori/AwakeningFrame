@@ -156,8 +156,15 @@ mean something. "Before" is `LARECOMP_VR_SCENE_FAR=0 LARECOMP_VR_SCENE_EDGE=1 LA
 | Animal Village | Low | 1564 -> 1059 (975) | 18.7 -> 9.9 (7.1) | 14.0 -> 8.5 (7.1) |
 | | Full | 1576 -> 1167 | 18.0 -> 12.7 | 13.6 -> 9.3 |
 
-With Table Edge Fade a few percent less. The forest is the worst case: its rooms hold twice the objects, and the game
-thread's extra time there is spread over all of the game's own drawing code. GPU time on the Frame is not measured yet.
+With Table Edge Fade a few percent less. The runs held 30 FPS in places and 50 to 60 in others, which moves the times. The
+forest is the worst case: its rooms hold twice the objects, and the game thread's extra time there is spread over all of
+the game's own drawing code. Two more runs gave 16 ms there for Low against 8 with Off, and 20 to 21 for Full. Vertices
+a frame (the shadow map's and both eyes') against Off, Low and Full: Mabe 1.07 and 1.27 times, the forest 1.27 and 1.43, the beach 1.14 and 1.40,
+Animal Village 1.18 and 1.32. GPU time on the Frame is not measured yet.
+
+How far each reaches without Table Edge Fade, east and west x north and south of the table's centre: Off 22 x 24 units, the
+box before 37.5 x 30, Low 28 x 28, Full 34 x 34. So Full draws less far to the sides than the box did, and Low less far
+all round: the box was past what the game thread could carry at 60 FPS.
 
 ### The box modes before that, and Backdrop
 

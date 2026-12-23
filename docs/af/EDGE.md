@@ -94,7 +94,8 @@ everywhere: the overworld, interiors, dungeons, side views.
   they meet in a round corner. `LARECOMP_VR_EDGE_BORDER=0`: not.
 - **A still's frame fades.** Behind the pause screens the game shows one still picture. It keeps the view it was drawn
   from, so a turned head came to its frame: a straight cut through the world. Once an eye has had no new picture for a
-  quarter of a second, the outer tenth of the picture fades to black too, over half a second. `LARECOMP_VR_EDGE_STILL=0`: not.
+  quarter of a second, the outer tenth of the picture fades to black too, over half a second. The price: the world behind the
+  pause screens has a soft dark frame in both eyes also with the head still. `LARECOMP_VR_EDGE_STILL=0`: not.
 - **Foveation's blocks are smoothed.** With eye-tracked foveation (VRS) the eye passes shade up to 4 x 4 pixels at once
   away from the gaze; the composite into the eye output is one of them. Those blocks, and the stairs they leave along a
   silhouette against the black, were the "chunky, pixely" fade: the fade is in the periphery by nature, and a dark fade
