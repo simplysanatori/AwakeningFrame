@@ -1393,6 +1393,7 @@ bool interp_prepare(float t) {
 //   on the table at the same time (stereo.c), and the light's stay this frame's in the shadow pass and its readers alike, so
 //   a shadow falls where its object is drawn.
 // Motion comes up to 2/3 of a frame later (11 ms at 90 Hz), the head's no later.
+// The in-betweens draw the shadow map again (LARECOMP_XR_INBETWEEN_SHARED=draw, unless it is set).
 //   LARECOMP_XR_INBETWEEN_MOTION_T=<t> (a test) the frame's own images at t always
 float xr_refreshes_avg(void) __attribute__((weak));  // (runtime/xr, inbetween.c: VR builds only)
 int xr_refreshes_of(int64_t vref) __attribute__((weak));
@@ -1417,6 +1418,9 @@ bool interp_motion(void) {
     if (on < 0) {
         const char *e = getenv("LARECOMP_XR_INBETWEEN_MOTION");
         on = e && atoi(e) > 0 && xr_wanted && xr_wanted() && xr_refreshes_of && xr_refreshes_avg && xr_target_display_time && inbetween_logging;
+        // (an in-between at another time than the frame's own images can't use their shadow map: Link, walking, had moved out of
+        // his own caster and his lit side went dark. exec.c ib_skip_rt leaves out the passes with shared targets all or none)
+        if (on) setenv("LARECOMP_XR_INBETWEEN_SHARED", "draw", 0);
         if (on) LOG("[motion] moving things at each refresh's own time (LARECOMP_XR_INBETWEEN_MOTION)\n");
     }
     return on;
@@ -1435,9 +1439,11 @@ static float motion_frame_t(void) {
     if (test >= 0) return test;
     float r = xr_refreshes_avg();
     int n = xr_refreshes_of(xr_target_display_time());  // (the vsync the frame's views will be located from: xr_latch_views_id)
-    if (fabsf(r - rintf(r)) < 0.05f) return n == (int)rintf(r) ? 1 - (float)(n - 1) / n : 1;  // (120 Hz: 1/2, 1)
+    if (fabsf(r - 2) < 0.05f) return n == 2 ? 0.5f : 1;  // (120 Hz: 1/2, 1)
     if (fabsf(r - 1.5f) < 0.05f) return n == 2 ? 1 / 3.0f : n == 1 ? 2 / 3.0f : 1;
-    return 1;  // (72, 80, 144 Hz: not worked out)
+    // (72, 80, 144 Hz: not worked out. The game at 30: its in-betweens would be blended replays, interp_motion_replay, and
+    // those drew a Cucco in Mabe Village black: one pass of it paired, the other not)
+    return 1;
 }
 static void motion_begin(void) {
     mo_t = 1;
