@@ -31,6 +31,8 @@ static struct {
     float ring, ring_cast;  // LARECOMP_VR_RING / _RING_CAST margins (0 = off)
     float env_ex, env_ez, env_tmax, env_ring, rooms;  // (scene) the environment's values; the reach of Low / Full in rooms
     bool given_ex, given_tmax, given_ring;
+    bool far_;              // (scene) Low / Full widen the table's own culling camera (LARECOMP_VR_SCENE_FAR=0: the game camera's)
+    float reach[2];         // (scene) and how far that reaches from the table's centre, units: Low, Full
 } C;
 static struct { bool have; float quad[4][2], floor_y, hlo, hhi, shrink[4]; } g_rect;  // the latest fit's floor quadrilateral (vr_cull_rect)
 static struct { bool have; float quad[4][2]; } g_drawn;  // where the fitted frustum meets the floor (vr_cull_drawn)
@@ -40,6 +42,11 @@ static _Atomic float g_aspect_orig = 0;
 
 #define TABLE_KX 1.5f
 #define TABLE_KZ 2.0f
+// (scene) how far Low and Full draw from the table's centre: what is always in memory there. The 7 x 7 rooms round Link's
+// leave 36 units north and south of him at the least (3 rooms of 12) and 45 east and west; the centre glides after him,
+// up to 2 units behind. Low stops short of that: the woods hold twice the objects of the open rooms in the same ring
+#define SCENE_REACH_LOW 28.0f
+#define SCENE_REACH_FULL 34.0f
 static void scene_apply(int m);
 static void init(void) {
     const char *e;
@@ -80,6 +87,16 @@ static void init(void) {
     C.given_ring = getenv("LARECOMP_VR_RING") != NULL;
     // (scene) LARECOMP_VR_SCENE=off | low | backdrop | full, or a number of rooms (full with that reach); the VR tab's row
     // sets it live through vr_scene_set_mode. LARECOMP_VR_SCENE_ROOMS=<n>: the reach of low / full (default 2).
+    // LARECOMP_VR_SCENE_FAR=0: the box and the game camera's frustum of the modes before (scene_table below);
+    // LARECOMP_VR_SCENE_REACH=<low>[,<full>]: the new modes' reach in units
+    C.far_ = C.table && !((e = getenv("LARECOMP_VR_SCENE_FAR")) && atoi(e) == 0);
+    C.reach[0] = SCENE_REACH_LOW, C.reach[1] = SCENE_REACH_FULL;
+    if ((e = getenv("LARECOMP_VR_SCENE_REACH"))) {
+        float a = 0, b = 0;
+        int n = sscanf(e, "%f,%f", &a, &b);
+        if (n >= 1 && a >= 10 && a <= 60) C.reach[0] = C.reach[1] = a;
+        if (n >= 2 && b >= 10 && b <= 60) C.reach[1] = b;
+    }
     C.rooms = 2.0f;
     if ((e = getenv("LARECOMP_VR_SCENE_ROOMS")) && atof(e) > 0) C.rooms = fminf((float)atof(e), 3.0f);
     int m = VR_SCENE_OFF;
@@ -101,14 +118,23 @@ static void init(void) {
 // Read live: the fit (render thread) and the ring routing (executor) take them per frame.
 static _Atomic int g_scene = VR_SCENE_OFF;
 static _Atomic float g_ex, g_ez, g_tmax, g_ring;
+// (scene) Low and Full as they are by default: the table's culling camera (table_fit) over a square of this half-size about
+// the table's centre in place of the table's footprint, cut to what the eyes see like it. 0: not (Off, Backdrop, or the
+// box above). The footprint stays the core: what lies in it is drawn as with Off, what lies past it is a ring draw.
+static _Atomic float g_reach;
+static float scene_table(void) { return atomic_load(&g_reach); }
+float vr_cull_far_reach(void) { return C.init ? scene_table() : 0.0f; }
 static void scene_params(bool wide) {  // the box, tangent cap and ring margin: wide (Low, Full, Backdrop capturing) or not
     float r = C.rooms;
+    if (scene_table() > 0) wide = false;
     atomic_store(&g_ex, C.given_ex || !wide ? C.env_ex : 15.0f * (r + 0.5f));
     atomic_store(&g_ez, C.given_ex || !wide ? C.env_ez : 12.0f * (r + 0.5f));
     atomic_store(&g_tmax, C.given_tmax || !wide ? C.env_tmax : 20.0f);
-    atomic_store(&g_ring, C.given_ring || !wide ? C.env_ring : 4.0f);
+    atomic_store(&g_ring, C.given_ring ? C.env_ring : wide ? 4.0f : scene_table() > 0 ? 0.01f : C.env_ring);
 }
 static void scene_apply(int m) {
+    bool far_ = C.far_ && !C.given_ex && C.mode == VR_CULL_FIT && (m == VR_SCENE_LOW || m == VR_SCENE_FULL);
+    atomic_store(&g_reach, far_ ? C.reach[m == VR_SCENE_FULL] : 0.0f);
     scene_params(m == VR_SCENE_LOW || m == VR_SCENE_FULL);  // (Backdrop: narrow until scene.c asks for a capture)
     atomic_store(&g_scene, m);
 }
@@ -133,6 +159,7 @@ int vr_scene_mode(void) {
 float vr_cull_scene_reach(void) {
     if (!C.init) init();
     float r = C.rooms;
+    if (scene_table() > 0) return scene_table();
     if (atomic_load(&g_scene) != VR_SCENE_OFF && !C.given_ex) return fminf(15.0f * (r + 0.5f), 12.0f * (r + 0.5f));
     float ex = atomic_load(&g_ex), ez = atomic_load(&g_ez);
     return ex > 0 && ez > 0 ? fminf(ex, ez) : 0.0f;
@@ -334,6 +361,14 @@ static _Atomic float g_gc[6];
 static void table_fit(const CamLatch *l, const float pivot[3], const float anchor[3], const float u[3], const float v[3],
                       float w0, float d0, float n0, const CamRef *const eyes[2]) {
     float fx = C.tx > 0 ? C.tx : w0 * C.tkx, fz = C.tz > 0 ? C.tz : d0 * C.tkz;
+    float reach = scene_table();
+    if (reach > 0) {  // (scene, Low and Full) the footprint is the core of the ring draws; the culling takes the reach
+        float cr[4][3];
+        for (int c = 0; c < 4; c++)
+            for (int k = 0; k < 3; k++) cr[c][k] = anchor[k] + (c & 1 ? fx : -fx) * u[k] + (c & 2 ? fz : -fz) * v[k];
+        core_set(cr, true, NULL);
+        fx = fmaxf(fx, reach), fz = fmaxf(fz, reach);
+    }
     // With Table Edge Fade made round nothing past what it can light can be seen, so the culling takes the footprint cut to that
     // square (cx, cz). The footprint itself (vr_cull_rect / vr_cull_drawn, which the fade is fitted inside) stays whole:
     // the fade leads, the culling follows it, never the other way round
@@ -499,7 +534,7 @@ void vr_cull_fit(const CamLatch *l, const float pivot[3], const float anchor[3],
         rx *= C.kx, rz *= C.kz;
         corner[c][0] = anchor[0] + rx * hr[0] + rz * hf[0], corner[c][1] = anchor[1], corner[c][2] = anchor[2] + rx * hr[2] + rz * hf[2];
     }
-    core_set(corner, true, anchor);  // (ring draws: the table fit's footprint, before the EXTENT box replaces it)
+    if (!(scene_table() > 0)) core_set(corner, true, anchor);  // (ring draws: the table fit's footprint, before the EXTENT box replaces it)
     float ex = atomic_load(&g_ex), ez = atomic_load(&g_ez);
     for (int c = 0; c < 4 && ex > 0 && ez > 0; c++)  // (the world box)
         corner[c][0] = anchor[0] + (c & 1 ? 1.0f : -1.0f) * ex, corner[c][2] = anchor[2] + (c & 2 ? 1.0f : -1.0f) * ez;

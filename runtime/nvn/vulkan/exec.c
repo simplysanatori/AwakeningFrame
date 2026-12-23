@@ -8121,7 +8121,9 @@ static int ring_box_class(const float blo[3], const float bhi[3], uint64_t frame
 // then agrees). Class 5 also leaves it out of the shared depth-only passes, the shadow maps: its box swept along the
 // light down to the lowest point the eyes' passes drew last frame is past the circle or outside both views as well, so
 // no shadow it casts lands where an eye can see it. Blended, instanced and unplaceable draws stay. Only the overworld
-// with a floor rectangle (not a side view), never with the Surroundings' ring draws nor around a Backdrop capture.
+// with a floor rectangle (not a side view), never around a Backdrop capture nor with the box's ring draws
+// (LARECOMP_VR_SCENE_FAR=0); the Surroundings' far draws (Low, Full) are sorted too: class 6, a ring draw no eye sees,
+// is left out of every eye pass.
 // LARECOMP_VR_CULL_DRAWS: 0 none, 1 all, or a list of fade, view, shadow (any separator: view+shadow; default all, the
 // fade's only with the round fade); LARECOMP_VR_CULL_DRAWS_MARGIN=<units>.
 // LARECOMP_VR_DRAWLOG=<frame>[,<frame>...] (LARECOMP_VR_DRAWLOG_FRAMES=<n> from each, 1): every draw of eye 0's run of
@@ -8134,6 +8136,7 @@ static float seen_margin = 1.0f;
 static struct {
     uint64_t frame;
     int on;                      // SEEN_* in effect this frame
+    bool far_;                   // the Surroundings draw past the table's footprint (Low, Full): ring draws nobody sees are class 6
     bool view;                   // (view) this frame's eye frusta are known: the frame's camera is latched
     float c[2], r, floor_y;      // (fade) the circle's centre (x, z), the radius past which a box is unseen, the floor plane
     float E[2][3], pl[2][5][4];  // the eyes' positions (the latest known), this frame's frusta (left, right, bottom, top,
@@ -8142,10 +8145,12 @@ static struct {
     bool sview;                  // shadow maps are drawn before the frame's camera is latched
     float L[3], ylo;             // (shadow) the light's direction (unit, downward); the lowest point the eyes drew last frame
     bool light;                  // L known (a shadow pass's camera, this frame's or an earlier one)
+    float map[2][4];             // (shadow, far_) this frame's shadow map: its x and y rows (world -> -1..1), while map_at is
+    uint64_t map_at;             // the frame
     float ylo_acc;               // (this frame's, for the next)
     uint64_t n[3][2];            // (log) unseen draws per pass kind (shared, eye depth, eye colour): kept, left out
     uint64_t frames, cls[3];     // (log) past the fade, outside both views, casters whose shadow nobody sees
-} sn = {.frame = ~0ull, .ylo = 1e30f, .ylo_acc = 1e30f};
+} sn = {.frame = ~0ull, .ylo = 1e30f, .ylo_acc = 1e30f, .map_at = ~0ull};
 #define SEEN_SHADOW_WIDEN 0.3f  // (NDC, as vr_cull.c's margin) the head's turn between the frame before and this one
 static void seen_init(void) {
     const char *e = getenv("LARECOMP_VR_CULL_DRAWS");
@@ -8209,10 +8214,12 @@ static void seen_frame(uint64_t frame) {
     sn.frame = frame, sn.on = 0, sn.view = false, sn.ylo_acc = 1e30f;
     extern int game_level_overworld(void);
     extern bool vr_ring_on(void);
+    extern float vr_cull_far_reach(void);
     extern bool vr_cull_core_box(float lo[3], float hi[3]);
     float blo[3], bhi[3], a[3], zlo[3], zhi[3], off[2], black;
     bool room, zone;
-    if (!seen_cfg || g_eye < 0 || game_level_overworld() != 1 || vr_ring_on() || ring_phase(frame) != RP_NONE || !vr_cull_core_box(blo, bhi) ||
+    sn.far_ = vr_ring_on() && vr_cull_far_reach() > 0;  // (the Surroundings' far draws: sorted here too; with their box before: not)
+    if (!seen_cfg || g_eye < 0 || game_level_overworld() != 1 || (vr_ring_on() && !sn.far_) || ring_phase(frame) != RP_NONE || !vr_cull_core_box(blo, bhi) ||
         !stereo_table(a, &room, &zone, zlo, zhi)) {
         sn.sview = false;
         return;
@@ -8275,11 +8282,18 @@ static int seen_class_eye(const float blo[3], const float bhi[3], bool palette) 
     return 4;
 }
 // A shared pass's draw (a shadow caster): 5 when its box swept along the light down to the lowest point the eyes drew
-// last frame lies past the circle or outside the frusta of the frame before (widened): no shadow of it can be seen
+// last frame lies past the circle or outside the frusta of the frame before (widened): no shadow of it can be seen.
+// With the Surroundings' far draws also when it lies beside the shadow map, which holds about 47 units round Link
 static int seen_class_shadow(const float blo[3], const float bhi[3], bool palette) {
     if (!(sn.on & SEEN_SHADOW)) return 0;
     float pad = palette ? SEEN_PAD_SKIN : SEEN_PAD, s[3], t[3];
     for (int i = 0; i < 3; i++) s[i] = blo[i] - pad, t[i] = bhi[i] + pad;
+    for (int k = 0; k < 2 && sn.far_ && sn.map_at == sn.frame; k++) {
+        const float *m = sn.map[k];
+        float c = m[3], h = 0;
+        for (int i = 0; i < 3; i++) c += m[i] * 0.5f * (s[i] + t[i]), h += fabsf(m[i]) * 0.5f * (t[i] - s[i]);
+        if (fabsf(c) - h > 1.0f) { sn.cls[2]++; return 5; }
+    }
     s[1] = fminf(s[1], sn.ylo - 1.0f);
     float d = (t[1] - s[1]) / -sn.L[1];
     for (int i = 0; i < 3; i += 2) s[i] += fminf(d * sn.L[i], 0.0f), t[i] += fmaxf(d * sn.L[i], 0.0f);
@@ -8306,7 +8320,7 @@ static void seen_light(void) {
     float d[3] = {m[8] / n[2], m[9] / n[2], m[10] / n[2]};
     if (d[1] > 0) d[0] = -d[0], d[1] = -d[1], d[2] = -d[2];  // (downward, from the light to the ground)
     sn.light = ortho && d[1] < -0.2f;
-    if (sn.light) memcpy(sn.L, d, sizeof d);
+    if (sn.light) memcpy(sn.L, d, sizeof d), memcpy(sn.map, m, sizeof sn.map), sn.map_at = sn.frame;
 }
 static void draw_log(CmdRec *r, bool indexed) {
     static int64_t at[16], frames = 1, cur = -1;
@@ -8372,8 +8386,8 @@ static void draw_log(CmdRec *r, bool indexed) {
     LOG("%s\n", b);
 }
 
-// 0 core, 1 ring, 2 ring that casts, 3 past the EXTENT box. The memo holds where the draw lies (its box against the
-// frame's footprint and box), which every pass finds alike
+// 0 core, 1 ring, 2 ring that casts, 3 past the EXTENT box, 4 / 5 unseen (above), 6 a ring draw no eye sees. The memo
+// holds where the draw lies (its box against the frame's footprint and box), which every pass finds alike
 static int ring_class(CmdRec *r, bool indexed, int kind) {
     extern int vr_ring_class(const float lo[3], const float hi[3], uint64_t frame);
     extern bool vr_ring_on(void);
@@ -8406,8 +8420,11 @@ static int ring_class(CmdRec *r, bool indexed, int kind) {
                 if (eye) ring_added++;
             }
         } else {
+            bool so = seen_on() && box && !ring_box_origin;
             c = box ? vr_ring_class(lo, hi, frame) : 0;
-            if (!c && box && !ring_box_origin && seen_on()) c = eye ? seen_class_eye(lo, hi, ring_box_palette) : seen_class_shadow(lo, hi, ring_box_palette);
+            if (c && !eye && sn.far_) c = 0;  // (the far draws: what casts is what casts with Surroundings off)
+            if (!c && so) c = eye ? seen_class_eye(lo, hi, ring_box_palette) : seen_class_shadow(lo, hi, ring_box_palette);
+            else if (c == 1 && so && sn.far_ && seen_class_eye(lo, hi, ring_box_palette)) c = 6;
         }
         rc[k].key = key, rc[k].frame = frame, rc[k].c = (int8_t)c;
     }
@@ -8455,7 +8472,7 @@ static void ring_dump(CmdRec *r, bool indexed, int kind, int c) {
 // (4 and 5) and of the shared depth-only ones the size of a shadow map (5, seen_light's). The eyes' smaller passes keep
 // them: their camera is not known here.
 static bool seen_skip(int kind, int nc, int c, const NvnTexture *t) {
-    bool skip = kind == 0 ? !nc && c == 5 && t && t->width >= 1024 : t && t->width == wx_scene_w;
+    bool skip = c == 6 || (kind == 0 ? !nc && c == 5 && t && t->width >= 1024 : t && t->width == wx_scene_w);
     sn.n[kind][skip]++;
     return skip;
 }
@@ -8482,9 +8499,10 @@ static bool ring_route_(CmdRec *r, bool indexed, int log) {
     if (c >= 4) return seen_skip(kind, nc, c, nc ? st.rt.color[0] : st.rt.depth);
     bool skip = (kind == 0 && !nc && (c == 1 || c == 3)) || (kind == 1 && c >= 1) || (kind == 2 && c == 3);  // (shared: depth-only ones, the casters)
     if (kind == 2 && c >= 1 && ring_phase(renderer_exec_frame()) == RP_WIDE) skip = true;  // (Backdrop: only the capture frame draws them)
-    static int lowres = -1;  // LARECOMP_VR_RING_LOWRES=0: ring draws stay out of the eyes' smaller colour passes too
-    if (lowres < 0) lowres = !getenv("LARECOMP_VR_RING_LOWRES") || atoi(getenv("LARECOMP_VR_RING_LOWRES")) != 0;
-    if (!lowres && kind == 2 && c >= 1 && wx_scene_w && st.rt.color[0] && st.rt.color[0]->width * 4 < wx_scene_w * 3) skip = true;
+    static int lowres = -1;  // LARECOMP_VR_RING_LOWRES=0: ring draws stay out of the eyes' smaller colour passes too (default
+                             // for the Surroundings' far draws; 1: drawn there)
+    if (lowres < 0) lowres = !getenv("LARECOMP_VR_RING_LOWRES") ? 2 : atoi(getenv("LARECOMP_VR_RING_LOWRES")) != 0;
+    if ((!lowres || (lowres == 2 && sn.far_)) && kind == 2 && c >= 1 && wx_scene_w && st.rt.color[0] && st.rt.color[0]->width * 4 < wx_scene_w * 3) skip = true;
     g_ring_leq = kind == 2 && c >= 1;
     ring_dump(r, indexed, kind, c);
     if (log) {

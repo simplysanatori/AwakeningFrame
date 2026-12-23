@@ -1028,8 +1028,9 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
     // opened wide and the box limits what is drawn, so the fit to the frustum's floor is left out
     static int r_given = -1;
     if (r_given < 0) r_given = getenv("LARECOMP_VR_EDGE_RADIUS") != NULL;
-    float reach = vr_cull_scene_reach();
-    if (!r_given) fade_r = fmaxf(fade_r, reach - cfg.width);
+    float reach = vr_cull_scene_reach(), far_ = vr_cull_far_reach();
+    if (!r_given && far_ > 0 && ow == 1) fade_w = 0.4f * far_, fade_r = far_ - fade_w;  // (the shape the fitted fade has with Surroundings off)
+    else if (!r_given) fade_r = fmaxf(fade_r, (far_ > 0 ? 30.0f : reach) - cfg.width);  // (indoors: what the box gave there)
     if (mode == EDGE_FADE) {
         float lo[3], hi[3];
         bool room, zone;
@@ -1049,7 +1050,7 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
             // (the table's culling) the farthest from the table's centre the fade can be lit: the settings', not this fit's,
             // which is fitted inside the floor that culling draws (it would follow its own cut down)
             float lit = cfg.fit ? fmaxf(fminf(cfg.radius + cfg.width, cfg.black), FADE_MIN_BLACK) : cfg.radius + cfg.width;
-            vr_cull_note_fade(g_disc.ok && !(reach > 0) ? lit + hypotf(g_disc.off[0], g_disc.off[1]) : 0.0f);
+            vr_cull_note_fade(!g_disc.ok ? 0.0f : far_ > 0 ? fade_r + fade_w : !(reach > 0) ? lit + hypotf(g_disc.off[0], g_disc.off[1]) : 0.0f);
         }
     }
     EdgeEye ein = {.eye = eye};

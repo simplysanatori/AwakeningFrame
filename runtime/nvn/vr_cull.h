@@ -42,6 +42,9 @@ bool vr_ring_on(void);  // LARECOMP_VR_RING set
 enum { VR_SCENE_OFF, VR_SCENE_LOW, VR_SCENE_BACKDROP, VR_SCENE_FULL, VR_SCENE_N };
 void vr_scene_set_mode(int mode);
 int vr_scene_mode(void);
+// (scene) Low and Full by default: how far they draw from the table's centre (units), with the table's own culling camera;
+// 0: another mode, or the box about the table (LARECOMP_VR_SCENE_FAR=0)
+float vr_cull_far_reach(void);
 void vr_scene_backdrop_wide(bool on);  // (scene.c) Backdrop's capture frames: culled and drawn as Full
 // the drawn box's smaller half-extent (units; the scene's or LARECOMP_VR_CULL_EXTENT's), 0 = off
 float vr_cull_scene_reach(void);
