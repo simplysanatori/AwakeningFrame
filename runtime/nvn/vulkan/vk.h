@@ -35,7 +35,7 @@ void vk_android_load(void);  // android_driver.c: the Vulkan driver (a custom on
 #ifdef __ANDROID__
 #define VK_SC_MAX 16
 #else
-#define VK_SC_MAX 8
+#define VK_SC_MAX 12  // (the VR mode's HUD images stand here too: xr.h XR_HUD_IMAGES)
 #endif
 typedef struct {
     VkInstance inst;

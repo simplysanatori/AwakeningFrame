@@ -395,6 +395,15 @@ and each set gets that many (`xr_refreshes_of`): at 90 Hz one in-between, then n
 its own images there and costs nothing more, so `1` draws one image a refresh at every rate, and the time a frame has is
 counted with the average (1.5 refreshes at 90 Hz).
 
+At those rates two sets may wait for their refresh, not one (xr_loop.c `set_depth`). The game's vsyncs at 90 Hz come 22.2
+and 11.1 ms apart, and a set is held for its refresh, two after its vsync and later with a longer lead. With one waiting
+set, the set of a frame shown once was still held when the next frame's was done, a refresh after it: that frame's
+`xr_set_begin` waited for it. At a lead of 0 the in-between was still just in time; at a lead of 1 (a GPU that needs over
+11 ms after the vsync now and then) it came a refresh late, 62 of 63 on the desktop, against 1 of 228 with two waiting sets. Two waiting sets and the one shown need a third
+pair of swapchains (HUD, eyes, in-betweens), made the first time in-betweens are made at such a rate. If it can't be made, one
+set waits as at the other rates. When both waiting sets are due at the same refresh the older one is passed over
+(`passed over` in the `[xr]` 5 s line). At 120 Hz, at 90 Hz with the game at 30, and without in-betweens nothing changes.
+
 How far ahead the views are located is the lead: the refresh the sets are finished for, counted from their vsync
 (xr_loop.c `lead_note`). While in-betweens are made it is the latest one the sets and in-betweens of the last two
 seconds or so needed, hitches left out, because each change of it is itself one doubled image. The time a present waited

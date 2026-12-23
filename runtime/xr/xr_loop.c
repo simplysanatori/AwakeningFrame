@@ -22,6 +22,7 @@ static struct {  // (XR thread; the presenting thread's fields under g_xr.mu)
     uint64_t refreshes, missed, vsyncs, released, gpu_late, reshown, no_render;
     uint64_t waits, wait_ns, skipped;  // presenting thread: xr_set_begin waits for the last set's release
     uint64_t latency_ns;               // set submitted -> released
+    uint64_t passed;                   // sets never shown: the next one's refresh had come too
     // the pose check: refreshes whose projection layer did not carry the poses its eye images were rendered with
     // (the executor's eyes only; stub eyes have no render pose), executor sets made with eyes of two latches, and
     // sets shown for the first time: their latch -> display and located-for -> display times
@@ -120,6 +121,7 @@ static _Atomic int g_per_frame = 2;  // (xr_refreshes_per_frame: the XR thread's
 int xr_refreshes_per_frame(void) { return atomic_load(&g_per_frame); }
 static _Atomic float g_per_frame_avg = 2;  // (on average: 1.5 at 90 Hz with the game at 60)
 float xr_refreshes_avg(void) { return atomic_load(&g_per_frame_avg); }
+static _Atomic int g_uneven;  // (game frames are shown for one refresh more or less in turn: 90 Hz at 60 FPS, 72, 80, 144)
 // The last vsyncs' target times (XrSet.vref) and how many refreshes on the game's next frame comes (mu)
 #define XR_VSYNCS 8
 static struct { XrTime t; int n; } g_vsyncs[XR_VSYNCS];
@@ -138,12 +140,20 @@ int64_t xr_target_display_time(void) { return atomic_load(&g_xr.target_time); }
 float xr_display_hz(void) { return g_xr.display_hz; }
 
 // ---- the presenting thread
+// How many sets may wait for their refresh: one, so the game keeps to the display's pace. Two where in-betweens are made
+// for frames shown an uneven number of refreshes. At 90 Hz with the game at 60 the vsyncs come two and one refreshes
+// apart, and a set is held for its refresh, two after its vsync and later with a longer lead. So the set of a frame shown
+// once is still held when the next frame's is done, and that one's xr_set_begin waited for it. On the desktop: at a lead of
+// 0 for 8 ms, submitted 11 ms after its vsync and its in-between just in time; at a lead of 1 for 12 ms, submitted 22 ms
+// after it, and 62 of 63 in-betweens a refresh late (docs/af/STEREO.md)
+static int set_depth(void) { return atomic_load(&g_xr.grid) > 0 && atomic_load(&g_uneven) && !xr_bfi_armed() && xr_pair_third() ? XR_QUEUE : 1; }
 bool xr_set_begin(uint64_t timeout_ns, uint32_t *hud_index) {
     if (!xr_active() || g_xr.in_set) return false;
+    int depth = set_depth();
     uint64_t t0 = plat_now_ns(), dl = t0 + timeout_ns;
     pthread_mutex_lock(&g_xr.mu);
     bool waited = false;
-    while (g_xr.pending.valid && !g_xr.stop) {
+    while (g_xr.npending >= depth && !g_xr.stop) {
         waited = true;
         // (plat_now_ns is CLOCK_MONOTONIC; the condition variable waits on CLOCK_REALTIME: re-armed in short steps)
         uint64_t now = plat_now_ns();
@@ -155,8 +165,10 @@ bool xr_set_begin(uint64_t timeout_ns, uint32_t *hud_index) {
         struct timespec ts = {(time_t)(at / 1000000000ull), (long)(at % 1000000000ull)};
         pthread_cond_timedwait(&g_xr.cv, &g_xr.mu, &ts);
     }
-    bool busy = g_xr.pending.valid;
-    int pair = g_xr.shown_any ? 1 - g_xr.shown.pair : 0;  // (the pair no layer names now; shown changes only at a release)
+    bool busy = g_xr.npending >= depth;
+    int used = g_xr.shown_any ? 1 << g_xr.shown.pair : 0, pair = 0;  // (a pair no layer names now, or will before this set)
+    for (int i = 0; i < g_xr.npending; i++) used |= 1 << g_xr.pending[i].pair;
+    while (used >> pair & 1) pair++;
     uint64_t wait_ns = waited ? plat_now_ns() - t0 : 0;
     if (waited) st.waits++, st.wait_ns += wait_ns;
     if (busy) st.skipped++;
@@ -169,7 +181,8 @@ bool xr_set_begin(uint64_t timeout_ns, uint32_t *hud_index) {
     g_xr.building.hud = idx;
     g_xr.building.wait_ns = wait_ns;
     g_xr.in_set = true;
-    *hud_index = (pair ? g_xr.hud[0].count : 0) + idx;  // (XrChainInfo: the first pair's images, then the second's)
+    for (int p = 0; p < pair; p++) idx += g_xr.hud[p].count;  // (XrChainInfo: the first pair's images, then the second's)
+    *hud_index = idx;
     return true;
 }
 
@@ -180,7 +193,6 @@ void xr_set_submit(uint64_t seq) {
     s->seq = seq;
     s->alpha = edge_passthrough_wanted();  // (the mode its eye images were just drawn in)
     s->made_ns = plat_now_ns();
-    s->valid = true;
     if (bfi_wanted()) {
         // (Black Frame Insertion) the refresh it is lit on: the one its poses were located for, on the display's grid
         // when armed (predict_time). And whether the game runs at 30 now: the pacer's hold, or the FPS target's
@@ -201,7 +213,7 @@ void xr_set_submit(uint64_t seq) {
     g_xr.ib.refreshes = s->refreshes, g_xr.ib.wait_ns = s->wait_ns;
     pthread_mutex_lock(&g_xr.mu);
     if (s->exec_eyes && s->rid[0] != s->rid[1]) st.eye_split++;
-    g_xr.pending = *s;
+    g_xr.pending[g_xr.npending++] = *s;  // (room: xr_set_begin's wait, and only the XR thread takes them out)
     pthread_mutex_unlock(&g_xr.mu);
     g_xr.in_set = false;
 }
@@ -289,54 +301,62 @@ static void reshow_release(XrSet *s, uint64_t done, XrTime pdt, bool all) {
 // those in a row
 static struct { bool on, slow; XrTime last; uint32_t miss; int run; } bfi;
 
+// (mu held) set p's submission is done, and its redraws': they read its eye images, and move them to a sampled layout and
+// back, so the set is released only once they are done too and the runtime never has an image this side still touches.
+// LARECOMP_XR_REPROJ_JOINT=0, a test: released once its own submission is done and the redraws are submitted, 1 to 4 ms
+// sooner on the Steam Frame; only where a layout change of a colour image is no work for the driver, as on Turnip
+static bool set_done(const XrSet *p, uint64_t done) {
+    static int joint = -1;
+    if (joint < 0) joint = !(getenv("LARECOMP_XR_REPROJ_JOINT") && atoi(getenv("LARECOMP_XR_REPROJ_JOINT")) == 0);
+    return done >= (joint && p->reads > p->seq ? p->reads : p->seq) && rec_submitted() >= p->reads;
+}
+
 // The pending set, once the GPU finished its submission: its images released, and it becomes the one shown. Also
 // while the session isn't running (no frames, pdt 0), so the presenting thread never waits on a display that isn't
 // there. (LARECOMP_XR_REPROJ rot / pos / follow) A set finished before the refresh its poses were located for waits for
 // it (at most XR_RESHOW_MAX + 1 refreshes): shown earlier, its images would be a refresh ahead of the head; the set
 // shown meanwhile has its own image for that refresh. The images drawn for its later refreshes are submissions of
-// their own after the set's: released each once its own is done, whether the set is pending or shown.
+// their own after the set's: released each once its own is done, whether the set is pending or shown. Where two sets may
+// wait (set_depth) and the second's refresh has come too, it is the one shown: the first, late, is passed over.
 void xr_release_completed(XrTime pdt) {
     pthread_mutex_lock(&g_xr.mu);
     uint64_t done = vk_completed_seq();
     if (g_xr.shown_any) reshow_release(&g_xr.shown, done, pdt, false);
-    if (g_xr.pending.valid) reshow_release(&g_xr.pending, done, pdt, false);
-    if (g_xr.pending.valid) {
-        // (its redraws read its eye images, and move them to a sampled layout and back: the set is released only once
-        // they are done too, so the runtime never has an image this side still touches. LARECOMP_XR_REPROJ_JOINT=0, a
-        // test: released once its own submission is done and the redraws are submitted, 1 to 4 ms sooner on the Steam
-        // Frame; only where a layout change of a colour image is no work for the driver, as on Turnip)
-        static int joint = -1;
-        if (joint < 0) joint = !(getenv("LARECOMP_XR_REPROJ_JOINT") && atoi(getenv("LARECOMP_XR_REPROJ_JOINT")) == 0);
-        uint64_t need = joint && g_xr.pending.reads > g_xr.pending.seq ? g_xr.pending.reads : g_xr.pending.seq;
-        if (done >= need && rec_submitted() >= g_xr.pending.reads) {
-            XrSet *p = &g_xr.pending;
-            if (pdt && !p->ready) p->ready = pdt, lead_note(p, pdt, true, (int64_t)p->wait_ns);
-            // (LARECOMP_XR_BFI: up to 8 refreshes, so a lead grown by a hitch does not let a set replace the one shown
-            // before that one's lit refresh: it would never be lit. A set whose own images are never shown, xr_set_grid 2:
-            // held for the refresh after grid0)
-            bool bfi_hold = xr_bfi_armed();
-            if (pdt && p->grid0 && p->period > 0 && (xr_grid_mode() || bfi_hold) &&
-                2 * (p->grid0 + (p->own_hidden ? p->period : 0) - pdt) > p->period &&
-                p->grid0 - pdt <= (bfi_hold ? 8 : XR_RESHOW_MAX + 1) * p->period) {
-                st.held++;
-                pthread_mutex_unlock(&g_xr.mu);
-                return;
-            }
-            XrSet s = g_xr.pending;
-            xr_chain_release(&g_xr.hud[s.pair]);
-            for (int i = 0; i < 2; i++) if (s.has_eye[i]) xr_chain_release(&g_xr.eyes[s.pair][i]);
-            // (the redraws of the set shown until now were submitted before this one's own submission: done)
-            if (g_xr.shown_any) reshow_release(&g_xr.shown, done, pdt, true);
-            if (g_xr.shown_any && bfi.on && !g_xr.shown.bfi_lit) st.bfi_unlit++;
-            g_xr.shown = s;
-            g_xr.shown_any = true;
-            g_xr.pending.valid = false;
-            st.released++;
-            st.latency_ns += plat_now_ns() - s.made_ns;
-            pthread_cond_broadcast(&g_xr.cv);
-        } else {
-            st.gpu_late++;
+    for (int i = 0; i < g_xr.npending; i++) {
+        XrSet *p = &g_xr.pending[i];
+        reshow_release(p, done, pdt, false);
+        if (pdt && !p->ready && set_done(p, done)) p->ready = pdt, lead_note(p, pdt, true, (int64_t)p->wait_ns);
+    }
+    for (bool taken = false; g_xr.npending; taken = true) {
+        const XrSet *p = &g_xr.pending[0];
+        if (!set_done(p, done)) {
+            if (!taken) st.gpu_late++;
+            break;
         }
+        // (LARECOMP_XR_BFI: up to 8 refreshes, so a lead grown by a hitch does not let a set replace the one shown
+        // before that one's lit refresh: it would never be lit. A set whose own images are never shown, xr_set_grid 2:
+        // held for the refresh after grid0)
+        bool bfi_hold = xr_bfi_armed();
+        bool early = pdt && p->grid0 && p->period > 0 && 2 * (p->grid0 + (p->own_hidden ? p->period : 0) - pdt) > p->period;
+        if (early && (xr_grid_mode() || bfi_hold) && p->grid0 - pdt <= (bfi_hold ? 8 : XR_RESHOW_MAX + 1) * p->period) {
+            if (!taken) st.held++;
+            break;
+        }
+        if (taken && pdt && (early || !p->grid0)) break;  // (one a refresh, but for a set whose own refresh this is)
+        XrSet s = *p;
+        xr_chain_release(&g_xr.hud[s.pair]);
+        for (int i = 0; i < 2; i++) if (s.has_eye[i]) xr_chain_release(&g_xr.eyes[s.pair][i]);
+        // (the redraws of the set shown until now were submitted before this one's own submission: done)
+        if (g_xr.shown_any) reshow_release(&g_xr.shown, done, pdt, true);
+        if (g_xr.shown_any && bfi.on && !g_xr.shown.bfi_lit) st.bfi_unlit++;
+        g_xr.shown = s;
+        g_xr.shown_any = true;
+        for (int i = 1; i < g_xr.npending; i++) g_xr.pending[i - 1] = g_xr.pending[i];
+        g_xr.npending--;
+        if (taken) st.passed++;
+        else st.released++;
+        st.latency_ns += plat_now_ns() - s.made_ns;
+        pthread_cond_broadcast(&g_xr.cv);
     }
     pthread_mutex_unlock(&g_xr.mu);
 }
@@ -674,13 +694,13 @@ static void log_stats(double secs) {
     pthread_mutex_lock(&g_xr.mu);
     LOG("[xr] %.0f s: %llu refreshes at %.0f Hz (%llu missed), %llu vsyncs, %llu sets shown (%.1f ms after submission), "
         "%llu refreshes re-showed a set, %llu waited for the GPU, %llu without layers; presenting: %llu waits (%.2f ms avg), "
-        "%llu frames skipped; pose mismatches %llu of %llu refreshes with the executor's eyes, %llu sets with eyes of two frames; "
+        "%llu frames skipped, %llu passed over; pose mismatches %llu of %llu refreshes with the executor's eyes, %llu sets with eyes of two frames; "
         "latch to display %.1f ms (poses located for %.1f ms off it, max %.1f; predict %s %.1f ms); xrEndFrame avg %.2f ms, max %.1f, "
         "%llu over 2 ms, %llu waited over 1 ms for the queue\n", secs, (unsigned long long)st.refreshes,
         g_xr.display_hz, (unsigned long long)st.missed,
         (unsigned long long)st.vsyncs, (unsigned long long)st.released, st.released ? st.latency_ns / 1e6 / st.released : 0.0,
         (unsigned long long)st.reshown, (unsigned long long)st.gpu_late, (unsigned long long)st.no_render,
-        (unsigned long long)st.waits, st.waits ? st.wait_ns / 1e6 / st.waits : 0.0, (unsigned long long)st.skipped,
+        (unsigned long long)st.waits, st.waits ? st.wait_ns / 1e6 / st.waits : 0.0, (unsigned long long)st.skipped, (unsigned long long)st.passed,
         (unsigned long long)st.pose_bad, (unsigned long long)(st.pose_ok + st.pose_bad), (unsigned long long)st.eye_split,
         st.firsts ? st.lat_sum_ns / 1e6 / st.firsts : 0.0, st.firsts ? st.vt_err_sum_ns / 1e6 / st.firsts : 0.0, st.vt_err_max_ns / 1e6,
         g_xr.predict ? "measured" : "vsync", atomic_load(&g_xr.lat_ns) / 1e6, st.end_n ? st.end_sum_ns / 1e6 / st.end_n : 0.0,
@@ -791,6 +811,7 @@ static void *xr_thread(void *arg) {
                 float per = rule.hold30 ? g_xr.display_hz / 30 : g_xr.display_hz / 60;
                 atomic_store(&g_per_frame, (int)ceilf(per - 0.01f));
                 atomic_store(&g_per_frame_avg, per);
+                atomic_store(&g_uneven, !rule.even && !rule.hold30);
                 held30 = rule.hold30;
                 bfi_rate = rule.even && !rule.hold30 && fabsf(per - 2.0f) < 0.05f;
                 if (test60) LOG("[xr] test: 60 fps at %.0f Hz (uneven cadence)\n", g_xr.display_hz);
@@ -897,12 +918,7 @@ bool xr_start(VkQueue queue, uint32_t qfam, uint32_t hud_w, uint32_t hud_h, XrCh
     g_xr.queue = queue;
     g_xr.qfam = qfam;
     if (!xr_session_create() || !xr_chains_create(hud_w, hud_h)) return false;
-    memset(hud, 0, sizeof *hud);
-    hud->format = g_xr.hud[0].view_fmt;
-    hud->extent = (VkExtent2D){g_xr.hud[0].w, g_xr.hud[0].h};
-    for (int p = 0; p < 2; p++)
-        for (uint32_t i = 0; i < g_xr.hud[p].count; i++, hud->count++)
-            hud->images[hud->count] = g_xr.hud[p].img[i], hud->views[hud->count] = g_xr.hud[p].view[i];
+    xr_hud_info(hud);
     if (!xr_thread_start()) return false;
     LOG("[xr] VR mode on: HUD %ux%u on a quad %.1f m wide at %.1f m\n", hud_w, hud_h, g_xr.quad_width, g_xr.quad_dist);
     return true;

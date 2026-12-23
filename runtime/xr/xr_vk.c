@@ -190,16 +190,48 @@ bool xr_chains_create(uint32_t hud_w, uint32_t hud_h) {
             if (!xr_chain_create(&g_xr.eyes[p][i], i ? "right eye" : "left eye", w, h)) return false;
     }
     for (int p = 0; p < 2; p++) if (!xr_chain_create(&g_xr.hud[p], "HUD", hud_w, hud_h)) return false;
-    if (g_xr.hud[0].count + g_xr.hud[1].count > 8) { LOG("[xr] HUD swapchains with more than 4 images each\n"); return false; }
+    if (g_xr.hud[0].count + g_xr.hud[1].count > XR_HUD_IMAGES) { LOG("[xr] HUD swapchains with more than %d images each\n", XR_HUD_IMAGES / 2); return false; }
+    g_xr.pairs = 2;
     xr_pointer_create();  // (the menu laser's two images; without them the controller still clicks)
     return true;
 }
 
+bool xr_pair_third(void) {
+    if (g_xr.pairs > 2) return true;
+    static bool failed;
+    if (failed || g_xr.pairs < 2) return false;
+    failed = true;  // (tried once)
+    const XrChain *h = &g_xr.hud[0], *e = &g_xr.eyes[0][0];
+    if (g_xr.hud[1].count > XR_HUD_IMAGES / XR_PAIRS || h->count > XR_HUD_IMAGES / XR_PAIRS) return false;
+    if (!xr_chain_create(&g_xr.hud[2], "HUD", h->w, h->h) || g_xr.hud[2].count > XR_HUD_IMAGES / XR_PAIRS ||
+        !xr_chain_create(&g_xr.eyes[2][0], "left eye", e->w, e->h) ||
+        !xr_chain_create(&g_xr.eyes[2][1], "right eye", g_xr.eyes[0][1].w, g_xr.eyes[0][1].h)) {
+        LOG("[xr] no third pair of swapchains: one set at a time waits for its refresh\n");
+        return false;
+    }
+    g_xr.pairs = 3, failed = false;
+    LOG("[xr] a third pair of swapchains: two sets may wait for their refreshes\n");
+    return true;
+}
+
+void xr_hud_info(XrChainInfo *hud) {
+    memset(hud, 0, sizeof *hud);
+    hud->format = g_xr.hud[0].view_fmt;
+    hud->extent = (VkExtent2D){g_xr.hud[0].w, g_xr.hud[0].h};
+    for (int p = 0; p < g_xr.pairs; p++)
+        for (uint32_t i = 0; i < g_xr.hud[p].count; i++, hud->count++)
+            hud->images[hud->count] = g_xr.hud[p].img[i], hud->views[hud->count] = g_xr.hud[p].view[i];
+}
+
 void xr_chains_destroy(void) {
     xr_pointer_destroy();
-    XrChain *cs[6 + 4 * XR_RESHOW_MAX] = {&g_xr.hud[0], &g_xr.hud[1], &g_xr.eyes[0][0], &g_xr.eyes[0][1], &g_xr.eyes[1][0], &g_xr.eyes[1][1]};
-    for (int i = 0; i < 4 * XR_RESHOW_MAX; i++) cs[6 + i] = &g_xr.rs[i / (2 * XR_RESHOW_MAX)][(i / 2) % XR_RESHOW_MAX][i % 2];
-    for (int k = 0; k < 6 + 4 * XR_RESHOW_MAX; k++) {
+    XrChain *cs[XR_PAIRS * (3 + 2 * XR_RESHOW_MAX)];
+    int n = 0;
+    for (int p = 0; p < XR_PAIRS; p++) {
+        cs[n++] = &g_xr.hud[p], cs[n++] = &g_xr.eyes[p][0], cs[n++] = &g_xr.eyes[p][1];
+        for (int i = 0; i < 2 * XR_RESHOW_MAX; i++) cs[n++] = &g_xr.rs[p][i / 2][i % 2];
+    }
+    for (int k = 0; k < n; k++) {
         XrChain *c = cs[k];
         for (uint32_t i = 0; i < c->count; i++) if (c->view[i]) vkDestroyImageView(g_xr.vdev, c->view[i], NULL);
         if (c->sc) { vk_queue_lock(); XR_RT(p_xrDestroySwapchain(c->sc)); vk_queue_unlock(); }
@@ -469,23 +501,25 @@ bool xr_reshow_views(int k, XrEyeView out[2]) {
     return true;
 }
 
-// The re-shown refreshes' swapchains for refresh k (both pairs, made at the first call); layered: one image of two layers
-static bool rs_chains(int k, bool layered) {
-    int i = k - 1;
-    if (!g_xr.rs[0][i][0].sc) {  // (both pairs and eyes at once: the next set uses the other pair)
+// The re-shown refreshes' swapchains for refresh k (every pair, made at the first call); layered: one image of two layers.
+// Whether pair `pair` has them (no memory for the third pair's: its sets show their own images again, the others' don't)
+static bool rs_chains(int k, bool layered, int pair) {
+    int i = k - 1, have = 0;
+    while (have < g_xr.pairs && g_xr.rs[have][i][0].sc) have++;
+    if (have < g_xr.pairs) {  // (the pairs and eyes at once: the next set uses another pair)
         static bool failed[XR_RESHOW_MAX];
-        if (failed[i]) return false;
-        for (int p = 0; p < 2; p++)
+        if (failed[i]) return g_xr.rs[pair][i][layered ? 0 : 1].count && (g_xr.rs[pair][i][0].layers > 1) == layered;
+        for (int p = have; p < g_xr.pairs; p++)
             for (int e = 0; e < (layered ? 1 : 2); e++)
                 if (!xr_chain_create_layers(&g_xr.rs[p][i][e], layered ? "re-shown eyes" : e ? "re-shown right eye" : "re-shown left eye",
                                             g_xr.eyes[p][0].w, g_xr.eyes[p][0].h, layered ? 2 : 1)) {
                     LOG("[xr] no swapchains for re-shown refresh %d: those refreshes show the set's own images\n", k);
                     failed[i] = true;
-                    return false;
+                    return pair < p && (g_xr.rs[pair][i][0].layers > 1) == layered;
                 }
-        LOG("[xr] swapchains for re-shown refresh %d: 2 pairs x 2 eyes of %ux%u%s, %u images each (%.0f MB)\n", k, g_xr.eyes[0][0].w,
+        LOG("[xr] swapchains for re-shown refresh %d: %d pairs x 2 eyes of %ux%u%s, %u images each (%.0f MB)\n", k, g_xr.pairs - have, g_xr.eyes[0][0].w,
             g_xr.eyes[0][0].h, layered ? " (one image of 2 layers a pair)" : "", g_xr.rs[0][i][0].count,
-            4.0 * g_xr.rs[0][i][0].count * g_xr.eyes[0][0].w * g_xr.eyes[0][0].h * 4 / 1048576.0);
+            2.0 * (g_xr.pairs - have) * g_xr.rs[0][i][0].count * g_xr.eyes[0][0].w * g_xr.eyes[0][0].h * 4 / 1048576.0);
     }
     return (g_xr.rs[0][i][0].layers > 1) == layered;  // (made the other way this session: no)
 }
@@ -494,7 +528,7 @@ bool xr_reshow_target(int k, int eye, XrEyeTarget *out) {
     if (!g_xr.in_set || k < 1 || k > XR_RESHOW_MAX || eye < -1 || eye > 1) return false;
     XrSet *s = &g_xr.building;
     int i = k - 1, layered = eye < 0;
-    if (!rs_chains(k, layered)) return false;
+    if (!rs_chains(k, layered, s->pair)) return false;
     int e = layered ? 0 : eye;
     XrChain *c = &g_xr.rs[s->pair][i][e];
     if (!s->rs_has[i][e]) {
@@ -547,7 +581,7 @@ bool xr_ib_views(int k, XrEyeView out[2], uint64_t *id) {
 }
 
 bool xr_ib_target(int k, int eye, XrEyeTarget *out) {
-    if (!g_xr.ib.serial || k < 1 || k > XR_RESHOW_MAX || eye < 0 || eye > 1 || !rs_chains(k, false)) return false;
+    if (!g_xr.ib.serial || k < 1 || k > XR_RESHOW_MAX || eye < 0 || eye > 1 || !rs_chains(k, false, g_xr.ib.pair)) return false;
     int i = k - 1;
     XrChain *c = &g_xr.rs[g_xr.ib.pair][i][eye];
     if (!g_xr.ib.has[i][eye]) {
@@ -563,8 +597,8 @@ bool xr_ib_ready(int k, uint64_t seq, uint32_t w, uint32_t h) {
     int i = k - 1;
     bool both = g_xr.ib.has[i][0] && g_xr.ib.has[i][1] && w && h, put = false;
     pthread_mutex_lock(&g_xr.mu);
-    XrSet *s = g_xr.pending.valid && g_xr.pending.serial == g_xr.ib.serial ? &g_xr.pending
-             : g_xr.shown_any && g_xr.shown.serial == g_xr.ib.serial ? &g_xr.shown : NULL;
+    XrSet *s = g_xr.shown_any && g_xr.shown.serial == g_xr.ib.serial ? &g_xr.shown : NULL;
+    for (int p = 0; p < g_xr.npending; p++) if (g_xr.pending[p].serial == g_xr.ib.serial) s = &g_xr.pending[p];
     // (submitted after its refresh ended, or after the set was replaced: end_frame saw no image there to count as late)
     if (both && (!s || (s == &g_xr.shown && atomic_load(&g_xr.ended_t) >= s->grid0 + k * s->period - s->period / 2)))
         atomic_fetch_add(&g_xr.rs_fell, 1);

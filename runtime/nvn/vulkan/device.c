@@ -1356,6 +1356,17 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
 typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary; uint64_t id; } Frame;
 static Frame cur_frame;
 
+#ifdef LARECOMP_HAVE_XR
+static void xr_take_hud_images(void) {  // (VR mode) the HUD swapchains' images stand in for the window's
+    XrChainInfo hud;
+    xr_hud_info(&hud);
+    g_vk.sc_count = hud.count;
+    memcpy(g_vk.sc_images, hud.images, sizeof hud.images);
+    memcpy(g_vk.sc_views, hud.views, sizeof hud.views);
+}
+_Static_assert(XR_HUD_IMAGES <= VK_SC_MAX, "the HUD's images");
+#endif
+
 // Acquire the next window image and begin rendering into it (cleared to `clear`). Returns false when there is
 // nothing to draw into (minimised window).
 bool vk_frame_begin(const float clear[4]) {
@@ -1372,6 +1383,7 @@ bool vk_frame_begin(const float clear[4]) {
         bool got;
         WAITING_AT(1, got = xr_set_begin(100000000ull, &cur_frame.image));
         if (!got) return false;
+        if (cur_frame.image >= g_vk.sc_count) xr_take_hud_images();  // (the third pair's, made just now)
         cur_frame.acquired = VK_NULL_HANDLE;
         goto have_image;
     }
@@ -2430,9 +2442,7 @@ void ui_window_init(void) {
         g_vk.sc_format = hud.format;
         g_vk.sc_extent = hud.extent;
         g_vk.sc_phys = hud.extent, g_vk.sc_quarter = 0;  // (the images' own size: create_swapchain's, never called here)
-        g_vk.sc_count = hud.count;
-        memcpy(g_vk.sc_images, hud.images, sizeof g_vk.sc_images);
-        memcpy(g_vk.sc_views, hud.views, sizeof g_vk.sc_views);
+        xr_take_hud_images();
         // the OpenXR loader and runtime (and a validation layer the runtime loaded) were opened after
         // quick_exit_handler was registered, so their destructors run before it at exit(): XR teardown and
         // validation_exit from there called into unloaded libraries. Registered again now, it runs before them (and

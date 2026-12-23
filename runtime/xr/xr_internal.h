@@ -65,10 +65,14 @@ typedef struct {
 #define XR_LEADS 8
 #define XR_LEADS_LONG 256  // (while in-betweens are made: each set and each in-between counts, so about two seconds)
 #define XR_LEAD_NONE (-1000)
+// Pairs of swapchains (HUD + two eyes, and the re-shown refreshes' images): one shown, one waiting for its refresh. The
+// third is made only where game frames are shown for an uneven number of refreshes with in-betweens (xr_pair_third): a
+// second set waits there (XR_QUEUE)
+#define XR_PAIRS 3
+#define XR_QUEUE 2
 #define XR_RESHOW_MAX 3     // re-shown refreshes a set carries images for (four refreshes a frame: the 30 FPS hold at 120 Hz)
 
 typedef struct {
-    bool valid;
     int pair;               // which pair of swapchains (g_xr.hud[pair], g_xr.eyes[pair])
     uint64_t seq;           // the timeline value of the submission holding its GPU work
     uint32_t hud;           // image indices
@@ -149,10 +153,11 @@ typedef struct {
     VkDevice vdev;
     uint32_t qfam;
     VkQueue queue;
-    // Two of each, used by alternate sets: a swapchain a layer names has no image acquired at xrEndFrame (the set being
-    // made is on the other pair; the mock checks it, and SteamVR may show an acquired image otherwise)
-    XrChain hud[2], eyes[2][2];  // [pair], [pair][eye]
-    XrChain rs[2][XR_RESHOW_MAX][2];  // [pair][k][eye]: the re-shown refreshes' images (LARECOMP_XR_REPROJ), made on first use
+    // One pair a set that is shown, waits or is made: a swapchain a layer names has no image acquired at xrEndFrame (the
+    // mock checks it, and SteamVR may show an acquired image otherwise). Two, the third when it is needed (pairs)
+    XrChain hud[XR_PAIRS], eyes[XR_PAIRS][2];  // [pair], [pair][eye]
+    int pairs;                                 // (presenting thread) 2, or 3 once xr_pair_third made it
+    XrChain rs[XR_PAIRS][XR_RESHOW_MAX][2];  // [pair][k][eye]: the re-shown refreshes' images (LARECOMP_XR_REPROJ), made on first use
     XrViewConfigurationView vcv[2];
     // the set hand-off (mu / cv)
     pthread_mutex_t mu;
@@ -161,7 +166,8 @@ typedef struct {
     XrLatch latch[XR_LATCHES];  // xr_latch_views_id (render thread); ring by id
     uint64_t latch_next;
     bool in_set;
-    XrSet pending;          // submitted, not yet released (XR thread releases it)
+    XrSet pending[XR_QUEUE];  // submitted, not yet released (the XR thread releases them), the oldest first
+    int npending;
     XrSet shown;            // the latest released: the layers name it
     bool shown_any;
     // the XR thread
@@ -183,7 +189,7 @@ typedef struct {
                                    // submitted (xr_ib_ready); xr_ib_fell
     _Atomic int64_t ended_t;       // the display time of the latest refresh ended (end_frame)
     // (LARECOMP_XR_INBETWEEN) the set submitted last, which the render thread draws in-between images for after it went to
-    // the XR thread (xr_ib_*: render thread only; the set itself is then g_xr.pending or g_xr.shown, found by serial)
+    // the XR thread (xr_ib_*: render thread only; the set itself is then in g_xr.pending or g_xr.shown, found by serial)
     struct {
         uint64_t serial;
         int pair, n;
@@ -220,6 +226,7 @@ void xr_session_destroy(void);
 // xr_vk.c
 void xr_drain_gpu(const char *before);
 bool xr_chains_create(uint32_t hud_w, uint32_t hud_h);
+bool xr_pair_third(void);  // (presenting thread, between sets) the third pair, made at the first call; false: not to be had
 void xr_chains_destroy(void);
 bool xr_chain_create(XrChain *c, const char *what, uint32_t w, uint32_t h);  // (sRGB viewed as UNORM, one mip)
 bool xr_chain_create_layers(XrChain *c, const char *what, uint32_t w, uint32_t h, uint32_t layers);

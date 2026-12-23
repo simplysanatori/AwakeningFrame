@@ -18,7 +18,7 @@
 //   - a set is released only once vk_completed_seq() has passed its submission: SteamVR shows a released image at
 //     once, finished or not;
 //   - one image waited per swapchain at a time: the next set is acquired only after the last one was released
-//     (xr_set_begin waits for that: back-pressure, at most one set ahead of the display);
+//     (xr_set_begin waits for that: back-pressure, at most one set ahead of the display, or two as below);
 //   - both eyes of a set come from one xrLocateViews, the one their images were rendered with (xr_latch_views_id /
 //     xr_set_views: the executor keeps the latch with each eye output, so an eye image drawn again into a later set
 //     takes its old poses along), and those poses go into the projection layer for every refresh the set is shown;
@@ -26,7 +26,9 @@
 //   - swapchains have one mip level; images are in COLOR_ATTACHMENT_OPTIMAL when acquired and when released;
 //   - the GPU is drained before the session goes (exit faults otherwise);
 //   - no layer names a swapchain that has an image acquired at xrEndFrame: every swapchain exists twice (a pair of
-//     HUD + two eyes), alternate sets use alternate pairs, and the layers name the pair of the set shown.
+//     HUD + two eyes), alternate sets use alternate pairs, and the layers name the pair of the set shown. A third pair
+//     is made where in-between frames are drawn at a rate that shows game frames unevenly (90 Hz with the game at 60):
+//     two sets may wait there (xr_loop.c set_depth).
 //
 // Image formats: the swapchains are sRGB (the compositor decodes them) made with MUTABLE_FORMAT, and the views handed
 // out are the UNORM twin: LAS writes sRGB-encoded bytes into UNORM targets (the window's swapchain was UNORM), so the
@@ -67,21 +69,26 @@ VkResult xr_vk_create_device(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci
 // HUD swapchains of hud_w x hud_h, the eye swapchains (the runtime's recommended size x LARECOMP_XR_EYE_SCALE), and the
 // XR thread. hud: both HUD swapchains' images and UNORM views, the first pair's then the second's (device.c puts them
 // where the window's swapchain images were).
+#define XR_HUD_IMAGES 12  // (three swapchains of up to 4: the third pair comes later, xr_hud_info)
 typedef struct {
     VkFormat format;      // the views' format (UNORM)
     VkExtent2D extent;
     uint32_t count;
-    VkImage images[8];
-    VkImageView views[8];
+    VkImage images[XR_HUD_IMAGES];
+    VkImageView views[XR_HUD_IMAGES];
 } XrChainInfo;
 bool xr_start(VkQueue queue, uint32_t qfam, uint32_t hud_w, uint32_t hud_h, XrChainInfo *hud);
+void xr_hud_info(XrChainInfo *hud);  // (presenting thread) the same again: xr_set_begin gave an index past its count
 // Quitting (device.c backend_quit, after the recorder stopped and the GPU idled): the XR thread stops, the session
 // ends, swapchains / spaces / session / instance go.
 void xr_shutdown(void);
 
 // ---- the presenting thread: one set per presented frame (device.c vk_frame_begin / vk_frame_end)
 // Waits until the previous set was released (at most timeout_ns: false then, nothing acquired - skip the frame), then
-// acquires and waits the HUD image of the pair not shown. *hud_index: its index in XrChainInfo.images.
+// acquires and waits the HUD image of a pair neither shown nor waiting. *hud_index: its index in XrChainInfo.images.
+// With in-between frames at a rate that shows game frames for an uneven number of refreshes (90 Hz with the game at 60)
+// one set more may wait: there a frame shown once is still held when the next one is done, a refresh after it, and that
+// one's present and its in-between came late for it.
 bool xr_set_begin(uint64_t timeout_ns, uint32_t *hud_index);
 // The submission with timeline value seq holds all of this set's GPU work (queued: the recorder may not have made it
 // yet). Latches the views if nobody did (xr_latch_views), and hands the set to the XR thread.
@@ -152,7 +159,7 @@ float xr_bfi_gain(void);
 int xr_reshow_times(int64_t times[4]);
 // The views for refresh k (1..3) of those, from one xrLocateViews at times[k] in the set's space.
 bool xr_reshow_views(int k, XrEyeView out[2]);
-// Eye `eye`'s image for refresh k (its own swapchains, made on the first call for k: the memory of 2 pairs x 2 eyes).
+// Eye `eye`'s image for refresh k (its own swapchains, made on the first call for k: the memory of 2 eyes a pair).
 // eye -1: both eyes as the two layers of one image (LARECOMP_XR_REPROJ_MV); the view is then a 2D_ARRAY view.
 bool xr_reshow_target(int k, int eye, XrEyeTarget *out);
 // Both eyes of refresh k are recorded into submission `seq` (one after the set's own: device.c vk_frame_end, before
