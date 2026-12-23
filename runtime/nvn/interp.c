@@ -1448,7 +1448,8 @@ static float motion_frame_t(void) {
     if (fabsf(r - 2) < 0.05f) return n == 2 ? 0.5f : 1;  // (120 Hz: 1/2, 1)
     if (fabsf(r - 1.5f) < 0.05f) return n == 2 ? 1 / 3.0f : n == 1 ? 2 / 3.0f : 1;
     // (72, 80, 144 Hz: not worked out. The game at 30: its in-betweens would be blended replays, interp_motion_replay, and
-    // those drew a Cucco in Mabe Village black: one pass of it paired, the other not)
+    // those drew the Cuccos in Mabe Village black, speckled at t 0.999999: it looks like one of their passes blended and the
+    // other not, so their depths differ. Not looked into)
     return 1;
 }
 static void motion_begin(void) {

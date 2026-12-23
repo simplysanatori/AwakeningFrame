@@ -434,6 +434,25 @@ in-betweens of `1`.
 While logging, the ring and view culls of depth-only passes stay on (`ring_early`): a skipped draw's key is logged, so
 a replay's place in the log follows the frame's draws whichever of them its own views skip.
 
+**Moving things (`LARECOMP_XR_INBETWEEN_MOTION=1`, a prototype, off by default; `runtime/nvn/interp.c`,
+`vulkan/ib_motion.c`).** An in-between shows the head's place at its refresh, but Link, the enemies and the table's follow
+motion only move once a game frame: at 90 Hz with the game at 60, for 2, 1, 2, 1 refreshes. With this on, the game
+frame's own images are drawn between the frame before and this one: at 1/3 of the way when the frame is shown for two
+refreshes, at 2/3 when for one. The in-between of a frame shown twice is the frame as it is. So every refresh moves on by 2/3
+of a game frame, and no more images are drawn than without it. Motion is shown up to 2/3 of a game frame later (11 ms),
+5.6 ms on average; the head is not.
+
+- The blend is made while the frame is executed (`motion_cb`): a per-object uniform buffer sits at the address it had two
+  frames before, so a table made at the end of the last frame names its partner. The eye cameras never get there and stay
+  the headset's. The camera and light blocks (slots 0 and 1) are never blended. The table's place is taken between the
+  last frame's and this one's (stereo.c `rig_drawn`). A buffer without a partner, one that jumped and one holding addresses
+  show this frame's values.
+- An in-between draws the shadow map again (`LARECOMP_XR_INBETWEEN_SHARED=draw`, unless set): the one left by the frame has
+  its casters at another time, which put Link's lit side in his own shadow.
+- 90 Hz with the game at 60 only (120 Hz has a rule, own images at 1/2, never run). At 72, 80 and 144 Hz, with the game held at 30, over a skipped vsync, a cut,
+  and where in-betweens step aside, the images are as they were. `LARECOMP_XR_INBETWEEN=2` was not looked at.
+- Not measured on the Frame yet.
+
 With Black Frame Insertion (below) on as well: a refresh with an in-between drawn for it is lit (xr_loop.c `end_frame`,
 `inbetween_for`): what Black Frame Insertion leaves dark is an image shown again, and an in-between is a new one. So
 where they are made they win, every refresh shows an image of its own and none is dark (`[xr] black frame insertion:
@@ -573,6 +592,9 @@ refreshes) and the phase moves.
 | `LARECOMP_XR_INBETWEEN_TEST_MS=<ms>[,<from>,<to>]` | a test: ms added to the game frame's and each in-between's measured GPU time (from present `from` to `to`): stepping aside and back |
 | `LARECOMP_XR_INBETWEEN_LOG=1` | an `[inbetween]` line every 5 s: sets, in-betweens made, why none, late ones, times, the fit, L, the replays' draws not found in the frame's log, the draws / clears / copies left out (shared targets). Without it, one `[inbetween] waiting: ...` line per area where they are wanted and have never fitted |
 | `LARECOMP_XR_INBETWEEN_SHARED=skip\|draw` | (default skip) an in-between's replay leaves out the draws, clears and copies whose targets are all shared (shadow map, bloom, HUD): their results from the frame are still there, as its compute results are; skipped draws still move the replay's cursor. `draw`: run them again |
+| `LARECOMP_XR_INBETWEEN_MOTION=0\|1` | moving things at each refresh's own time (above; off). With `LARECOMP_XR_INBETWEEN_LOG=1` a `[motion]` line every 5 s: the frames by their own images' time, buffers blended, still, jumped and without a partner, the time it took |
+| `LARECOMP_XR_INBETWEEN_MOTION_T=<t>` | a test: every frame's own images at t (0 the frame before, 1 the frame) |
+| `LARECOMP_XR_INBETWEEN_MOTION_SHOT=<frame>[,<frame>...]:<dir>` | a test: a frame's first in-between drawn as it is, at 0.999999, 0.5, 0 and the own images' t for the same views, as PNGs (`ib_motion.c`) |
 | `LARECOMP_XR_INBETWEEN_TEST_FORCE=1` | a desktop test: in-betweens made wherever wanted, fit or not (for image checks where they step aside) |
 | `LARECOMP_XR_BFI=0\|1` | Black Frame Insertion: each set on one refresh, black on the other, at 120 Hz with the game at 60 (off; above; the VR tab's Black Frame Insertion row) |
 | `LARECOMP_XR_BFI_DARK=black\|none` | the dark refresh's projection layer: the black image (default) or none (above) |
