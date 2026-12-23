@@ -738,14 +738,13 @@ static void log_stats(double secs) {
         LOG("[xr] repeated refreshes: %llu, %llu of them (%.0f%%) with a picture of their own, %llu with an older in-between, %llu with "
             "the set's again; %d swapchains\n", (unsigned long long)st.rep, (unsigned long long)st.rep_own, 100.0 * st.rep_own / st.rep,
             (unsigned long long)st.rep_old, (unsigned long long)(st.rep - st.rep_own - st.rep_old), atomic_load(&g_xr.chains));
-    uint32_t refused = atomic_exchange(&g_xr.rs_refused, 0);
-    if (refused) {
+    if (atomic_exchange(&g_xr.rs_refused, 0)) {
         int limit;
         double again;
         xr_chains_limit(&limit, &again);
-        LOG("[xr] IN-BETWEEN PICTURES MISSING: the runtime refuses more swapchains (%s, %d there now); %u pictures were not drawn, and "
-            "their refreshes repeat the one before. Asking again in %.0f s\n", limit ? "XR_ERROR_LIMIT_REACHED" : "the error is above",
-            atomic_load(&g_xr.chains), refused, again);
+        LOG("[xr] IN-BETWEEN PICTURES MISSING: the runtime refuses more swapchains (%s, %d there now), so they aren't drawn and those "
+            "refreshes repeat the picture before. Asking again in %.0f s\n", limit ? "XR_ERROR_LIMIT_REACHED" : "the error is above",
+            atomic_load(&g_xr.chains), again);
     }
     if (st.rs_drawn + st.rs_none + st.rs_fresh)
         LOG("[xr] re-shown refreshes: %llu with images drawn for their pose (%llu of them past the last drawn for: the next "
