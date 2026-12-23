@@ -95,15 +95,23 @@ double gpu_clock_scale(void) {
 static int g_drew, g_unused;
 void gpu_clock_drew(bool used) { g_drew++, g_unused += !used; }
 
+// v sorted: what a tenth of them are under, the middle, what a tenth are over
+static void tenths(float *v, int n, double out[3]) {
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && v[j] < v[j - 1]; j--) { float x = v[j]; v[j] = v[j - 1], v[j - 1] = x; }
+    out[0] = n ? v[n / 10] : 0, out[1] = n ? v[n / 2] : 0, out[2] = n ? v[n - 1 - n / 10] : 0;
+}
+
 void gpu_clock_note(double eye_w, double game_ms, const float *ib_each, int ib_n, uint64_t fell, unsigned area_frames) {
     static int every = -1;
     static int n, n_max;
     static uint64_t t0, fell0;
     static double lo, hi, sum, game, ib, top;
-    // One in-between's time, each of them: they repeat the same frame, so where most take about the least and some a good deal
-    // more, those had other work of the GPU's in between (SteamVR's compositor), which their timestamps can't tell from their own
-    static float each[512];
-    static int ne;
+    // The frames' times and one in-between's, each of them: a good deal over the least where the frame is the same is other work of the
+    // GPU's in between (SteamVR's compositor), which the timestamps can't tell from their own. A frame's are with the one before it:
+    // with an in-between every second frame they are read as short and long in turn (vr_fit.h)
+    static float each[512], frames[512], last;
+    static int ne, nf;
     if (every < 0) {
         const char *e = getenv("LARECOMP_GPU_CLOCK_LOG");
         every = e && atoi(e) > 0 ? atoi(e) : 0;
@@ -118,19 +126,20 @@ void gpu_clock_note(double eye_w, double game_ms, const float *ib_each, int ib_n
         ib_ms += ib_each[i];
         if (ne < 512) each[ne++] = ib_each[i];
     }
+    if (nf < 512) frames[nf++] = ((float)game_ms + last) / 2;
+    last = (float)game_ms;
     lo = c < lo ? c : lo, hi = c > hi ? c : hi, sum += c, game += game_ms, ib += ib_ms, top += (game_ms + ib_ms) * gpu_clock_scale(), n++;
     n_max += c >= g_max;
     if (every ? n < every : now - t0 < 5000000000ull) return;
-    char one[160] = "";
+    char one[240] = "";
     if (ne || g_drew) {
-        for (int i = 1; i < ne; i++)
-            for (int j = i; j > 0 && each[j] < each[j - 1]; j--) { float x = each[j]; each[j] = each[j - 1], each[j - 1] = x; }
-        double mid = ne ? each[ne / 2] : 0;
-        snprintf(one, sizeof one, "one in-between %.2f ms, x%.2f (a tenth under %.2f, a tenth over %.2f), %d drawn, %d for nothing; ", mid,
-                 game > 0 ? mid * n / game : 0.0, ne ? each[ne / 10] : 0.0, ne ? each[ne - 1 - ne / 10] : 0.0, g_drew, g_unused);
+        double f[3], b[3];
+        tenths(frames, nf, f), tenths(each, ne, b);
+        snprintf(one, sizeof one, "a frame / one in-between: a tenth under %.2f / %.2f (x%.2f), the middle %.2f / %.2f (x%.2f), a tenth over %.2f / %.2f; %d drawn, %d for nothing; ",
+                 f[0], b[0], f[0] > 0 ? b[0] / f[0] : 0.0, f[1], b[1], f[1] > 0 ? b[1] / f[1] : 0.0, f[2], b[2], g_drew, g_unused);
     }
     LOG("[gpuclk] %.0f MHz (%.0f to %.0f, at most %.0f: %d of %d frames there); eyes %.0f px, game frame GPU %.2f + in-betweens %.2f ms, at the top clock %.2f; "
         "%s%llu not finished for their refresh; %u frames in this area; %.1f fps; a read %.1f us\n", sum / n, lo, hi, g_max, n_max, n, eye_w,
         game / n, ib / n, top / n, one, (unsigned long long)(fell - fell0), area_frames, n / ((now - t0) / 1e9), g_reads ? g_cost_ns / 1e3 / g_reads : 0.0);
-    n = ne = g_drew = g_unused = 0, t0 = now, fell0 = fell, g_cost_ns = g_reads = 0;
+    n = nf = ne = g_drew = g_unused = 0, t0 = now, fell0 = fell, g_cost_ns = g_reads = 0;
 }

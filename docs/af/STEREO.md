@@ -553,10 +553,12 @@ macOS and Android, both decide as above and as in PASSES.md. `LARECOMP_VR_FIT=0`
 
 The `[gpuclk]` line (every 5 s, or every `LARECOMP_GPU_CLOCK_LOG=<n>` game frames) has the clock's average, least and most, the most it may run
 at and the frames spent there, the eyes' width, the game frame's and its in-betweens' GPU time as measured and at the top
-clock, one in-between's time (the median, its ratio to the frame, the times a tenth are under and a tenth over), how many were drawn and how many of
-those for nothing, the in-betweens not finished for their refresh, and what a read of the clock took. One in-between repeats the
-same frame, so its times should lie close together. If a tenth are near 0.85 of the frame while the median or the top tenth are well over it, the
-compositor ran inside those, and the 1.5 ms a refresh kept for it is counted twice there.
+clock, the frames' and the in-betweens' times next to each other (what a tenth of them are under, the middle, what a tenth are over),
+how many in-betweens were drawn and how many of those for nothing, the in-betweens not finished for their refresh, and what a read of the clock took. In a
+place that doesn't change, the two times a tenth are under are the frame and the in-between with the least of anything else on the GPU in them.
+If their ratio is the bench's 0.85 or so and the middles' is well over it, SteamVR's compositor runs inside the in-betweens more than inside
+the frame, and the 1.5 ms a refresh kept for it is counted twice there. If both are near the same, one costs that much. On the desktop
+the spread is wide without a compositor, from the other programs on the GPU (1.1 to 3 ms around 1.7).
 
 ## Swapchains (`runtime/xr/xr_vk.c`, `xr_chain_plan.h`)
 
