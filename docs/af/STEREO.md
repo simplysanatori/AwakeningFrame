@@ -285,8 +285,8 @@ carry that pose:
   is due on (`xr_reshow_times`: its first, on the display's grid, then one a period, as many as the cadence gives: 2
   at 120 Hz / 60 FPS, 3 at 90 Hz / 30 FPS, 4 in the 30 FPS hold at 120 Hz). For each later one it locates the views
   at that display time (`xr_reshow_views`, one `xrLocateViews` for both eyes) and draws each eye from the set's
-  finished XR eye image into a swapchain of its own (`xr_reshow_target`: 2 pairs x 2 eyes, made at first use, 137 MB
-  at 1728 x 1728 for one re-shown refresh). The views are located there; the passes are recorded once the set's own
+  finished XR eye image into a swapchain of its own (`xr_reshow_target`: one a pair, made at first use, 137 MB
+  at 1728 x 1728 for one re-shown refresh; "Swapchains" below). The views are located there; the passes are recorded once the set's own
   submission is made (`reproj_submit`, from `vk_frame_end`), each refresh's in a submission of its own after it, so
   the set's images finish, and are released, without waiting for its redraws (in the set's own submission they
   delayed its release by their GPU time, and on the Frame with every set held to its grid line moved the lead a
@@ -310,7 +310,7 @@ carry that pose:
   time a set and 96 MB. The poses are located for each refresh's own display time at the present, 1 to 4 refreshes
   ahead; the prediction to that time is the runtime's.
 - One fullscreen pass per eye and re-shown refresh (`LARECOMP_XR_REPROJ_MV=1`: one multiview pass for both eyes, into
-  a two-layer swapchain, layer = eye; needs the device's multiview, else one an eye). `rot`: the image as a plane at infinity, one colour read per
+  the two layers of their swapchain; needs the device's multiview, else one an eye). `rot`: the image as a plane at infinity, one colour read per
   pixel. `pos`: the source pixel whose scene point lands on this pixel, by a fixed-point search over the scene's depth
   (the eye post hook's: full size where the frame had it, else the quarter-size copy), `LARECOMP_XR_REPROJ_ITER` depth
   reads (3), then one colour read: 4 reads a pixel. Pixels without depth (the void, glows, the Backdrop) are taken on
@@ -417,7 +417,8 @@ lead of 1 it goes the other way, 1.55 with one and 1.8 with two: that head turns
 more than an equal one. With the mock's own poses (no prediction error) both are near 0 where no refresh is lost.
 
 Two waiting sets and the one shown need a third pair of swapchains (HUD, eyes, in-betweens), made the first time
-in-betweens are made at such a rate: at 1680 x 1760 about 170 MB. If it can't be made, one set waits as at the other rates.
+in-betweens are made at such a rate: at 1680 x 1760 about 170 MB. If it can't be made, or would leave the in-betweens too
+few swapchains ("Swapchains" below), one set waits as at the other rates.
 When both waiting sets are due at the same refresh the older one is passed over (`passed over` in the `[xr]` 5 s line).
 At 120 Hz, at 90 Hz with the game at 30, and without in-betweens one set waits.
 
@@ -518,6 +519,42 @@ The `[gpuclk]` line (every 5 s, or every `LARECOMP_GPU_CLOCK_LOG=<n>` game frame
 at and the frames spent there, the eyes' width, the game frame's and its in-betweens' GPU time as measured and at the top
 clock, the in-betweens not finished for their refresh, and what a read of the clock took.
 
+## Swapchains (`runtime/xr/xr_vk.c`, `xr_chain_plan.h`)
+
+SteamVR on the Steam Frame gave a session 16 swapchains at a time: in the session of 2026-12-22 the 17th
+`xrCreateSwapchain` returned `XR_ERROR_LIMIT_REACHED`. It was the first in-between image of the third pair, so at 90 Hz with
+the game at 60 one set in three had none. A swapchain destroyed made room for another in an Azahar VR log from the Frame.
+
+Both eyes are the two layers of one swapchain, and Black Frame Insertion's black image and the laser's beam and dot are
+parts of one of 128 x 512 (`xr_pointer.c`). What there is:
+
+| | both eyes in one | one an eye | before |
+|---|---|---|---|
+| at the start: two pairs of HUD and eyes, the small images | 5 | 7 | 9 |
+| 120 Hz, game at 60 | 7 | 11 | 13 |
+| 90 Hz, game at 60 | 10 | 11, no third pair | 18, the last 2 refused |
+| 90 Hz, game at 30 | 9 | 15 | 17, the last refused |
+| 90 Hz, 60 then 30 or 30 then 60 in one session | 12 | 15 | 24 |
+| 120 Hz, game at 30 | 11 | 15, no third in-between | 21 |
+
+- Each eye is drawn through a 2D view of its own layer (`XrEyeTarget.view`, `.layer` for barriers), at 0,0 of an image of the
+  size it always had, so the present, the edge pass and the redraws are the same as with an image an eye, nothing bleeds
+  over a seam, and Valve's foveation layer finds the width it was told of. One double-wide image would have needed an
+  offset in every pass that ends in it.
+- A runtime that makes no swapchain of two layers gets one an eye (`[xr] the runtime makes no swapchains of two layers`).
+  `LARECOMP_XR_EYE_LAYERS=0` asks for that. Only the making of them is checked: if `xrEndFrame` refused the layers, the log
+  would be full of `xrEndFrame failed` and that switch is the way out. Not seen on the Frame yet.
+- The in-between images of the two pairs come first. The third pair is made only if it leaves them room for 90 Hz at 60 and
+  at 30, within 16 or what the runtime refused at, and whole or not at all.
+- A refusal is not for good. The runtime is asked again after 10 s, then 20, 40, up to 160, and at once when there are fewer
+  than when it refused. An in-between without a swapchain isn't drawn. With none at all in-betweens are off until the next
+  try: no set is held and the eyes keep their size.
+- The log, every 5 s: `[xr] repeated refreshes: 150, 149 of them (99%) with a picture of their own ...; 10 swapchains`, and
+  `[xr] IN-BETWEEN PICTURES MISSING: the runtime refuses more swapchains (...)` while it does.
+
+`tools/test_xr_chains.sh` (in `tools/desk_tests.sh`) runs xr_vk.c, xr_loop.c and xr_pointer.c over a made-up runtime with
+the limit, at each rate; xrmock has the same limit (`MOCK_XR_MAX_SWAPCHAINS`).
+
 ## Black Frame Insertion (`LARECOMP_XR_BFI`, off by default)
 
 At 120 Hz with the game at 60 FPS each set of eye images is shown on one refresh and the other refresh is black: the
@@ -561,7 +598,7 @@ the light. The VR tab's Black Frame Insertion row (Picture), `LARECOMP_XR_BFI=0|
 - **The dark refresh's projection layer** (`LARECOMP_XR_BFI_DARK=black|none`, 2026-11-20). With SteamVR the projection
   layer is the scene's submit, so a refresh without one leaves the compositor to show what it has behind the app; in
   the headset (2026-11-20, dark refreshes without one) the picture flashed and jumped. `black` (default): a dark refresh
-  has a projection layer with a 16x16 opaque black image (made once with the laser's, `xr_pointer.c` `xr_black_chain`)
+  has a projection layer with a 16x16 opaque black image (a corner of the laser's, made once, `xr_pointer.c` `xr_black_chain`)
   and the set's views, so the layer list has the same shape on every refresh. `none`: no projection layer (as before).
   Passthrough's dark refresh keeps none (the room, below). The mock counts a projection layer of 16 px or less as
   `black=N` on its end line, not as a picture.
@@ -611,6 +648,7 @@ refreshes) and the phase moves.
 | `LARECOMP_XR_REPROJ=off\|fresh\|rot\|pos\|follow` | the refreshes that show a set again: as rendered (default), a fresh pose on the same images (a test), or drawn again for their own pose (above; the VR tab's Reprojection row) |
 | `LARECOMP_XR_REPROJ_SKIP=<px>`, `_ITER=<n>`, `_LOG=1` | no images below that much motion (0.25 px); the depth search's reads (3, at most 8); the `[reproj]` line (above) |
 | `LARECOMP_XR_REPROJ_MV=1`, `_RECT=1` | the redraw: both eyes in one multiview pass; only the eye's rendered size drawn, the layer naming that part (both off; above) |
+| `LARECOMP_XR_EYE_LAYERS=0` | a swapchain an eye instead of one for both ("Swapchains" above) |
 | `LARECOMP_XR_REPROJ_JOINT=0` | a test: a set released before its redraws are done (above); default: only once they are |
 | `LARECOMP_XR_INBETWEEN=0\|1\|2` | in-between frames (above; the VR tab's In-between Frames row, On = 1): off (default), the refreshes after a set's first, every refresh |
 | `LARECOMP_XR_INBETWEEN_LEAD_MS=<ms>` | with `2`: L fixed (default: adapted, above) |
