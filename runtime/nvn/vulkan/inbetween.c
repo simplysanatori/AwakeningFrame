@@ -297,12 +297,12 @@ static bool changed(double now, uint64_t fell, bool held30) {
     window_begin(now, fell);
     S.skip = VR_IB_SKIP, S.fresh_s = 0, S.fresh_n = 0;
     vr_ib_changed(&S.ib, now);
+    const VrIbCost known = S.cost, *c = &known;
     if (player) g_no_fit_n = 0, S.waited_area = 0, S.cost.gpu = 0;
-    const VrIbCost *c = &S.cost;
     double nib = vr_ib_count(S.refr, S.mode);
     if (S.ib.made && atomic_load(&g_want) <= 0)
         note_change(false, "turned off", c->gpu, nib * c->ib_gpu, c->cpu, c->ib_cpu, S.refr * S.per, S.refr);
-    else if (S.ib.made && c->gpu > 0 && !cfg.force &&
+    else if (S.ib.made && !player && c->gpu > 0 && !cfg.force &&
              (vr_ib_gpu_share(c, S.refr, S.per, S.mode, cfg.reserve_ms) > 1 || vr_ib_cpu_share(c, S.refr, S.per, S.mode) > 1))
         note_change(false, "no time for them at the game's rate now", c->gpu, nib * c->ib_gpu, c->cpu, c->ib_cpu, S.refr * S.per, S.refr);
     return true;
