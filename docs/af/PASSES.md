@@ -142,9 +142,11 @@ The savings (all VR only, flat unchanged; on by default: the alias, the lazy cop
   pass are their only readers). While no draw has read them for 30 frames their draws are left out; the clears stay. The
   first frame with water again shows the cleared image in it. Water nobody sees does not count (Mabe has some in its lists), and a draw
   counts as seen a little outside the view, so that frame is at the view's edge. An in-between leaves out what its frame did. `LARECOMP_VR_WATER_LOG=1` logs the changes.
-- `LARECOMP_VR_PREPASS=0` (a test; the pre-pass is on by default): no full-size depth pre-pass. The colour pass tests LESS_OR_EQUAL
-  and writes depth, as it does for ring draws. The pictures at Mabe, the forest, the house and Tail Cave are the same but
-  for what moves; whether it saves anything is for the Frame to say (more is shaded twice).
+- `LARECOMP_VR_PREPASS` (`1` draws the full-size depth pre-pass, `0` leaves it out; without it: left out on Adreno, so on the
+  Steam Frame, drawn elsewhere). Without the pre-pass the colour pass tests LESS_OR_EQUAL and writes depth, as it does for ring
+  draws. The pictures at Mabe, the forest, the house and Tail Cave are the same but for what moves. More is shaded twice, but on the Frame
+  it comes out ahead: 0.45 ms of GPU a picture in Mabe with the Surroundings on, and fewer late frames (12.9% to 1.4% in Mabe,
+  20.7% to 13.6% in the forest at Full), as the render thread has fewer draws to record.
 
 Checked with `mv_check --mode env --more` (eight spots: Mabe, forest, the house, Tail Cave, the beach, the menu open at
 Mabe, in the house and in Tail Cave; the Frame-like profile `tools/frame_profile.env` + `frame_profile_copies.env`):

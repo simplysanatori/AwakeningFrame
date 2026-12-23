@@ -8543,15 +8543,17 @@ static bool seen_skip(int kind, int nc, int c, const NvnTexture *t) {
     sn.n[kind][skip]++;
     return skip;
 }
-// LARECOMP_VR_PREPASS=0 (a test, off): the eyes' full-size depth pre-pass is left out for every draw, not the ring draws alone.
-// The colour pass then draws in the game's order, its EQUAL tests LESS_OR_EQUAL with depth write as a ring draw's are: a pass over
-// the geometry less against what is shaded twice. The smaller eye passes keep their own.
+// On Adreno (the Steam Frame; LARECOMP_VR_PREPASS=1 keeps it there, 0 leaves it out everywhere) the eyes' full-size depth
+// pre-pass is left out for every draw, not the ring draws alone. The colour pass then draws in the game's order, its EQUAL tests
+// LESS_OR_EQUAL with depth write as a ring draw's are: a pass over the geometry less against what is shaded twice (on the Frame
+// 0.45 ms a picture less in Mabe, and less for the render thread). The smaller eye passes keep their own.
 static bool g_pre_leq;  // this draw: in an eye's full-size colour pass, the pre-pass left out
 static bool prepass_off(void) {
     static int off = -1;
     if (off < 0) {
-        off = getenv("LARECOMP_VR_PREPASS") && atoi(getenv("LARECOMP_VR_PREPASS")) == 0;
-        if (off) LOG("[stereo] test: the eyes' full-size depth pre-pass is left out (LARECOMP_VR_PREPASS=0)\n");
+        const char *e = getenv("LARECOMP_VR_PREPASS");
+        off = e ? atoi(e) == 0 : g_vk.props.vendorID == 0x5143;
+        LOG("[stereo] the eyes' full-size depth pre-pass is %s%s\n", off ? "left out" : "drawn", e ? " (LARECOMP_VR_PREPASS)" : "");
     }
     return off && g_eye >= 0 && st.rt.depth && wx_scene_w && st.rt.depth->width == wx_scene_w && vk_tex_twinned(st.rt.depth);
 }
