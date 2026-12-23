@@ -1,5 +1,7 @@
 // The VR mode's fit into the GPU's time (runtime/nvn/vr_fit.h): level loads left out, a half second's time from frames
-// that are read as short and long in turn, and the eyes' width (down, up, staying down after going up was too much) on simulated scenes.
+// that are read as short and long in turn, and the eyes' width (down, up, staying down after going up was too much) on simulated scenes;
+// the in-between frames' rule: what they take of 60 and of 30, their GPU time against the ones it is the time of, the decision
+// after a change.
 // Build + run: clang -std=gnu11 -O1 -Iruntime tools/test_vr_fit.c -lm -o build/test-vr-fit && build/test-vr-fit
 #include <stdio.h>
 
@@ -24,6 +26,12 @@ static double run(VrWidth *w, double *now, double p, Scene s, double budget, dou
     return p;
 }
 
+// ---- the in-between frames at 90 Hz: a frame of G ms on the GPU, each in-between r times that
+#define PER (1000.0 / 90)
+static double share(double G, double r, double refr) {
+    VrIbCost c = {G, r * G, 4, 2};
+    return fmax(vr_ib_gpu_share(&c, refr, PER, 1, 1.5), vr_ib_cpu_share(&c, refr, PER, 1));
+}
 int main(void) {
     // as measured on the Frame: Mabe Village with in-between frames made, the forest, Marin and Tarin's house, Tail Cave
     const Scene mabe = {7.7, 1.35}, forest = {6.7, 1.6}, house = {2.7, 1.3}, cave = {3.7, 1.6};
@@ -100,6 +108,22 @@ int main(void) {
     for (o = k = 0; o < VR_IB_OVER;) o = vr_ib_over(o, 1.02), k++;
     check(k == 4 && vr_ib_over(3, 0.99) == 0, "a little over: after two, and one half second that fits starts it over");
 
+    // what they take of 60 and of 30 at 90 Hz: 30 has twice the time and two in-betweens a frame in place of a half
+    const VrIbCost ten = {10, 8.5, 4, 2};
+    check(fabs(vr_ib_gpu_share(&ten, 1.5, PER, 1, 1.5) * 16.6667 - 16.5) < 0.01 && fabs(vr_ib_gpu_share(&ten, 3, PER, 1, 1.5) * 33.3333 - 31.5) < 0.01 &&
+          fabs(vr_ib_gpu_share(&ten, 4, 1000.0 / 120, 1, 1.5) * 33.3333 - 41.5) < 0.01, "10 ms and 8.5 an in-between: 16.5 of 16.7 ms at 60, 31.5 of 33.3 at 30; 41.5 at 120 Hz");
+    check(fabs(vr_ib_cpu_share(&ten, 1.5, PER, 1) * 22.2222 - 13.1111) < 0.01 && fabs(vr_ib_cpu_share(&ten, 3, PER, 1) * 33.3333 - 24.2222) < 0.01,
+          "the render thread: by the longest frame, after its last refresh's wait");
+    double fit60 = 0, fit30 = 0, one60 = 0, one30 = 0;
+    for (double G = 5; G < 15; G += 0.01) {
+        if (share(G, 0.85, 1.5) <= 1) fit60 = G;
+        if (share(G, 0.85, 3) <= 1) fit30 = G;
+        if (share(G, 1, 1.5) <= 1) one60 = G;
+        if (share(G, 1, 3) <= 1) one30 = G;
+    }
+    printf("     a frame may take %.2f ms at 60 and %.2f at 30 with in-betweens at 0.85 of it, %.2f and %.2f at 1\n", fit60, fit30, one60, one30);
+    check(fit30 > fit60 + 0.4 && fit30 < fit60 + 0.7 && fabs(one30 - one60) < 0.03, "at 30 a frame may be a twentieth heavier than at 60, and no heavier where one costs a whole frame");
+
     // one in-between's GPU time: every third drawn for nothing (the runtime had no image for it), its times read 24 submissions on
     VrIbDrawn d = {0};
     double sum = 0;
@@ -116,6 +140,35 @@ int main(void) {
     VrIbDrawn full = {0};
     for (uint64_t i = 1; i <= 200; i++) vr_ib_drew(&full, i);
     check(vr_ib_read(&full, 200) == 64 && vr_ib_read(&full, 500) == 0, "more waiting than there is room for: the oldest forgotten");
+
+    // the decision. The session of 2026-12-22: stepped aside in Mabe Village twice, then the player went from 60 to 30 there
+    check(vr_ib_window_done(30, 0.5, false) && !vr_ib_window_done(15, 0.5, false) && vr_ib_window_done(15, 0.5, true) && !vr_ib_window_done(11, 0.6, true) &&
+          !vr_ib_window_done(27, 0.44, true), "a half second is 30 frames, after a change at 30 FPS 15 of them");
+    const double G93 = vr_ib_frame_ms(9.41, 1216, img, 1400);
+    VrIb ib = {.hold = 24, .aside_until = 130};
+    bool begun = false;
+    double tt = 93;
+    for (; tt < 101 && !begun; tt += 1) begun = vr_ib_next(&ib, tt, share(G93, 0.85, 3), 0.7, false, 0.95, true, true) != VR_IB_AS_IT_IS;
+    check(!begun, "that session's 8 s in the world at 30: what was learned at 60 kept them away");
+    ib = (VrIb){.hold = 24, .aside_until = 130, .under = 3}, vr_ib_changed(&ib, 93);
+    check(vr_ib_next(&ib, 93.7, share(G93, 0.85, 3), 0.7, false, 0.95, false, true) == VR_IB_BEGIN && ib.made, "decided afresh: made after the first half second");
+    ib = (VrIb){.hold = 24, .aside_until = 130}, vr_ib_changed(&ib, 93);
+    check(vr_ib_next(&ib, 93.7, share(G93, 1.17, 3), 0.7, false, 0.95, false, true) == VR_IB_AS_IT_IS, "with the in-between's time as it was measured then: still not");
+    ib = (VrIb){.made = true, .back_at = 50}, vr_ib_changed(&ib, 93);
+    check(vr_ib_next(&ib, 93.7, 1.02, 0.7, false, 0.95, false, true) == VR_IB_ASIDE && ib.hold == 3, "made before the change and over after it: aside after the first half second");
+    ib = (VrIb){.made = true, .back_at = 50}, vr_ib_changed(&ib, 93);
+    check(vr_ib_next(&ib, 93.7, 0.97, 0.7, false, 0.95, false, true) == VR_IB_AS_IT_IS && ib.made && !ib.fresh, "and fitting after it: they go on");
+    k = 0;
+    for (double x = 94; ib.made; x += 0.5) vr_ib_next(&ib, x, 1.10, 0.7, false, 0.95, false, true), k++;
+    check(k == 2, "from then on the rule as ever: over by a tenth for a second");
+    ib = (VrIb){.made = true, .back_at = 50};
+    check(vr_ib_next(&ib, 60, 1.02, 0.7, false, 0.85, false, false) == VR_IB_AS_IT_IS && vr_ib_next(&ib, 60.5, 1.02, 0.7, false, 0.85, false, false) == VR_IB_ASIDE,
+          "where the clock isn't known: two half seconds over");
+    ib.aside_until = 70, k = 0;
+    for (double x = 61; !ib.made; x += 0.5, k++) vr_ib_next(&ib, x, 0.8, 0.7, false, 0.85, true, false);
+    check(fabs(ib.back_at - 70) < 0.01 && k > 4, "back there with room, not before the wait is over");
+    ib.back_at = 70, ib.hold = 3, vr_ib_next(&ib, 71, 1.2, 0.7, false, 0.85, true, false), vr_ib_next(&ib, 72, 1.2, 0.7, false, 0.85, true, false);
+    check(!ib.made && ib.hold == 6, "over again right after: twice the wait");
 
     printf("%s\n", failed ? "FAILED" : "all passed");
     return failed != 0;

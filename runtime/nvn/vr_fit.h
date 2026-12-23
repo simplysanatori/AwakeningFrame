@@ -101,6 +101,21 @@ static inline double vr_ib_frame_ms(double G, double p, double img, double least
 #define VR_IB_OVER 4
 static inline int vr_ib_over(int over, double ratio) { return ratio > 1.05 ? over + 2 : ratio > 1 ? over + 1 : 0; }
 
+// What a frame and its in-betweens take of its refreshes: gpu, cpu the frame's (the GPU's, the render thread's), ib_gpu, ib_cpu one
+// in-between's, ms. refr: refreshes a frame, on average; per: one's length; mode 2: its first refresh has one too; reserve: the
+// compositor's a refresh. Each returned as a share of the time there is: over 1 they do not fit
+typedef struct { double gpu, ib_gpu, cpu, ib_cpu; } VrIbCost;
+static inline double vr_ib_count(double refr, int mode) { return refr - 1 + (mode == 2); }
+static inline double vr_ib_gpu_share(const VrIbCost *c, double refr, double per, int mode, double reserve) {
+    return (c->gpu + vr_ib_count(refr, mode) * c->ib_gpu + refr * reserve) / (refr * per);
+}
+// (the frame, then each in-between after its refresh's wait, all before the next frame's lists; mode 2: the first one may follow
+// the frame directly. By the longest frame's refreshes)
+static inline double vr_ib_cpu_share(const VrIbCost *c, double refr, double per, int mode) {
+    double most = ceil(refr - 0.01);
+    return (fmax(c->cpu, (most - 1) * per) + (mode == 2 ? 2 : 1) * c->ib_cpu) / (most * per);
+}
+
 // ---- one in-between's GPU time. Its timestamps are read VK_SUBS submissions later, a few frames, so the time read in a half second
 // is not that of the in-betweens made in it, nor of those that went to a set alone: one drawn for a set already replaced, or that
 // the runtime had no image for, took the GPU as long. So they are counted when their time is read, whatever became of them.
@@ -115,4 +130,43 @@ static inline int vr_ib_read(VrIbDrawn *d, uint64_t upto) {  // how many had the
     int n = 0;
     while (d->out != d->in && d->seq[d->out % 64] <= upto) d->out++, n++;
     return n;
+}
+
+// ---- whether they are made: once a half second (frames of one area with the world on screen), and once on the first frames after
+// the player or the pacer changed what a frame costs or how long it is shown (vr_ib_changed): then that one alone decides, and
+// nothing learned before the change counts
+#define VR_IB_WIN 30     // (game frames)
+#define VR_IB_FRESH 12   // (after a change: half a second, at least this many)
+#define VR_IB_SKIP 5     // (and the frames before them that are still the old ones': the GPU's times come a few frames late)
+static inline bool vr_ib_window_done(int frames, double secs, bool fresh) {
+    return frames >= VR_IB_WIN || (fresh && frames >= VR_IB_FRESH && secs >= 0.45);
+}
+typedef struct {
+    bool made, fresh;
+    int over, under;           // half seconds in a row over the budget (vr_ib_over) / with room to come back
+    double back_at;            // when they were last begun
+    double aside_until, hold;  // stepped aside: not before then, and how long that was
+} VrIb;
+enum { VR_IB_AS_IT_IS, VR_IB_BEGIN, VR_IB_AGAIN, VR_IB_ASIDE };
+static inline void vr_ib_changed(VrIb *s, double now) {
+    s->fresh = true, s->over = s->under = 0, s->aside_until = s->hold = 0;
+    s->back_at = s->made ? now : 0;
+}
+// gpu, cpu: the shares above; late: most of those made were not finished for their refresh; back: the GPU's share they come back
+// at where they stepped aside before (left); clock: the GPU's clock is known (vr_ib_over)
+static inline int vr_ib_next(VrIb *s, double now, double gpu, double cpu, bool late, double back, bool left, bool clock) {
+    bool fits = gpu <= 1 && cpu <= 1 && !late, fresh = s->fresh;
+    s->fresh = false;
+    if (s->made) {
+        s->over = fits ? 0 : clock && cpu <= 1 && !late ? vr_ib_over(s->over, gpu) : s->over + (clock ? VR_IB_OVER / 2 : 1);
+        if (fits || (s->over < (clock ? VR_IB_OVER : 2) && !fresh)) return VR_IB_AS_IT_IS;
+        s->hold = s->back_at > 0 && now - s->back_at < 10 ? fmin(60, fmax(3, 2 * s->hold)) : 3;
+        s->aside_until = now + s->hold;
+        s->made = false, s->over = s->under = 0;
+        return VR_IB_ASIDE;
+    }
+    if (left) s->under = gpu <= back && cpu <= 0.85 ? s->under + 1 : 0;
+    if (left ? s->under < 4 || now < s->aside_until : !fits) return VR_IB_AS_IT_IS;
+    s->made = true, s->back_at = now, s->over = s->under = 0;
+    return left ? VR_IB_AGAIN : VR_IB_BEGIN;
 }
