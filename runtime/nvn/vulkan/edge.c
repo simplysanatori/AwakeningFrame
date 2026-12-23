@@ -51,6 +51,8 @@ static struct {
     float black;               // fade, overworld fit: black past this at the most (LARECOMP_VR_EDGE_BLACK; radius + width)
     bool aa_ab;                // LARECOMP_VR_EDGE_AA=ab, a test: 0 and 1 in turn, 2 s each (before / after and GPU time in one run)
     int aa;                    // fade: the outlines blended (LARECOMP_VR_EDGE_AA): 0 no, 1 where the fade darkens or the void is, 2 all, -1 by the GPU
+    bool border;               // fade, overworld: round off at the world's own end too (LARECOMP_VR_EDGE_BORDER=0: not)
+    float still;               // fade: a still's own frame fades over this share of the eye (LARECOMP_VR_EDGE_STILL; 0: not)
     bool round;                // fade: each pixel's ray from its output row (default; LARECOMP_VR_EDGE_ROUND=0: not; see fade_k)
 } cfg;
 
@@ -61,6 +63,10 @@ static bool g_depth_quarter;
 #define FADE_RADIUS 13.0f
 #define FADE_WIDTH 12.0f
 #define FADE_ROOM_MARGIN 1.5f
+#define FADE_STILL 0.10f
+// the overworld is 16 x 16 rooms of 15 x 12 units from (0, 0); nothing is drawn past it (fade_border)
+#define WORLD_X 240.0f
+#define WORLD_Z 192.0f
 
 static bool hex3(const char *s, float out[3]) {
     unsigned v;
@@ -114,6 +120,8 @@ static void cfg_init(void) {
     // always: a smaller round table for less to draw (the culling follows it, vr_cull_note_fade). Default radius + width
     cfg.black = (e = getenv("LARECOMP_VR_EDGE_BLACK")) && atof(e) > 0 ? (float)atof(e) : cfg.radius + cfg.width;
     cfg.round = !(e = getenv("LARECOMP_VR_EDGE_ROUND")) || atoi(e) != 0;
+    cfg.border = !(e = getenv("LARECOMP_VR_EDGE_BORDER")) || atoi(e) != 0;
+    cfg.still = (e = getenv("LARECOMP_VR_EDGE_STILL")) && atof(e) >= 0 ? fminf((float)atof(e), 0.5f) : FADE_STILL;
     cfg.aa_ab = (e = getenv("LARECOMP_VR_EDGE_AA")) && !strcmp(e, "ab");
     cfg.aa = !e || cfg.aa_ab ? -1 : !strcmp(e, "all") ? 2 : atoi(e) < 0 ? 0 : atoi(e) > 2 ? 2 : atoi(e);
     g_depth_quarter = (e = getenv("LARECOMP_VR_EDGE_DEPTH")) && !strcmp(e, "quarter");
@@ -181,7 +189,7 @@ void edge_set_mode(int vrs) {
     "  vec4 mi;    // desaturation, brightness, debug, fixed colours\n"                                               \
     "  vec4 vr[3]; // the view's rows (world -> eye), translation in w\n"                                             \
     "  vec4 rq[2]; // the table's floor quadrilateral: x0 z0 x1 z1 / x2 z2 x3 z3 (counter-clockwise)\n"               \
-    "  vec4 rc;    // quadrilateral on, floor y, unused, strength\n"                                                  \
+    "  vec4 rc;    // quadrilateral on, floor y, fade: a still's frame fades over this share of the eye, strength\n" \
     "  vec4 rb;    // the fade band at each edge of the quadrilateral (game units)\n"                                  \
     "  vec4 sky;   // the sky tone, how much of the backdrop it takes\n"                                               \
     "  vec4 fd;    // fade: the table's centre (world), radius (units)\n"                                               \
@@ -196,6 +204,8 @@ void edge_set_mode(int vrs) {
     "  vec4 ls;    // fade, foveated: the block-centre images' sizes (middle ring w h, outer w h)\n"                    \
     "  vec4 fz;    // foveated: the filled part in the foveated passes' pixels (w h), and that over the colour read's (zw)\n" \
     "  vec4 ea;    // fade: outlines blended (LARECOMP_VR_EDGE_AA: 0 no, 1 in the fade, 2 all), the colour anti-aliased already\n" \
+    "  vec4 wb;    // fade: the overworld's sides x0 z0 x1 z1\n"                                                       \
+    "  vec4 wk;    // fade: the band inside each of them (units; 0: none)\n"                                          \
     "} u;\n"                                                                                                           \
     "layout(set = 0, binding = 1) uniform sampler2D dt;\n"                                                             \
     "layout(set = 0, binding = 2) uniform sampler2D ct;\n"                                                             \
@@ -319,7 +329,12 @@ static const char *tint_fs =
     "  float t = geo ? pd : (dw.y < -1e-5 ? (u.fd.y - E.y) / dw.y : -1.0);\n" \
     "  if (t <= 0.0) return 0.0;\n" \
     "  vec2 wp = E.xz + dw.xz * t;\n" \
-    "  float x = clamp((length(wp - u.fd.xz) - u.fd.w) / max(u.fw.x, 1e-3), 0.0, 1.0);\n" \
+    "  float x = max((length(wp - u.fd.xz) - u.fd.w) / max(u.fw.x, 1e-3), 0.0);\n" \
+    "  if (u.wk.x > 0.0) {\n"  /* (the world's own end: its distance and the circle's as one, so their meeting is round too) */ \
+    "    vec4 b = clamp(1.0 - vec4(wp - u.wb.xy, u.wb.zw - wp) / u.wk, 0.0, 1.0);\n" \
+    "    x = length(vec3(x, max(b.x, b.z), max(b.y, b.w)));\n" \
+    "  }\n" \
+    "  x = min(x, 1.0);\n" \
     "  float k = 1.0 - x * x * x * (x * (x * 6.0 - 15.0) + 10.0);\n"  /* (smootherstep: no kink where it starts or ends) */ \
     "  if (u.dk.x > 0.5)\n" \
     "    for (int i = 0; i < 4; i++) {\n" \
@@ -544,6 +559,12 @@ static const char *main_fs =
     "      if (lr.x + lr.y != 0) c = c0;\n"
     "      o = vec4(u.mi.z > 12.5 ? vec3(any(notEqual(c, c0)) ? 1.0 : 0.0) : abs(c - c0) * 8.0 + 0.1 * c0, 1.0);\n"
     "      return;\n"
+    "    }\n"
+    // (a still: its own frame's sides, which a turned head brings into view, fade like the table's)
+    "    if (u.rc.z > 0.0) {\n"
+    "      vec2 b = clamp(1.0 - min(p, 1.0 - p) / u.rc.z, 0.0, 1.0);\n"
+    "      float y = min(length(b), 1.0), e = 1.0 - y * y * y * (y * (y * 6.0 - 15.0) + 10.0);\n"
+    "      c *= e, k *= e;\n"
     "    }\n"
     // (dither: triangular, one 8-bit step, fixed to the pixel so it cannot crawl under head motion; only where darkened
     // and not black, so the void stays exactly black)
@@ -792,7 +813,7 @@ static void begin(VkCommandBuffer cb, VkImageView view, VkImageLayout layout, ui
     }
 }
 
-typedef struct { float proj[4], zt[4], fl[4], up[4], cc[4], sz[4], fog[4], top[4], bot[4], mi[4], vr[3][4], rq[2][4], rc[4], rb[4], sky[4], fd[4], fw[4], pf[4], va[4], vc[4], vb[4], vd[4], dq[2][4], dk[4], ls[4], fz[4], ea[4]; } UBlock;
+typedef struct { float proj[4], zt[4], fl[4], up[4], cc[4], sz[4], fog[4], top[4], bot[4], mi[4], vr[3][4], rq[2][4], rc[4], rb[4], sky[4], fd[4], fw[4], pf[4], va[4], vc[4], vb[4], vd[4], dq[2][4], dk[4], ls[4], fz[4], ea[4], wb[4], wk[4]; } UBlock;
 
 static VkDescriptorSet make_set(const UBlock *ub, VkImageView depth, VkImageView color, VkImageView mask, VkImageView tint) {
     VkSpan s = vk_transient_copy(ub, sizeof *ub, 256);
@@ -877,6 +898,7 @@ static struct {
     TexBackend *color, *depth;
     uint32_t layer, depth_layer;  // (LARECOMP_MV: the eye's layer of each)
     float ax, ay, dax, day, V[16], P[16], zn, zf;  // (ax, ay: the colour's filled part; dax, day: the depth's own)
+    double t;       // when it was new
     bool vrs;       // the passes that made it were foveated (fov_shade): their coarse blocks are smoothed
     FovShade sh;
 } noted[2];
@@ -894,7 +916,7 @@ void stereo_eye_post(const StereoEyePost *e) {
     if (!cfg.init) cfg_init();
     // (noted in every mode, black too: a switch from the VR tab then finds the current images, never stale ones)
     __typeof__(noted[0]) *n = &noted[e->eye];
-    n->have = e->depth && e->have_matrices;
+    n->have = e->depth && e->have_matrices, n->t = plat_now_ns() / 1e9;
     n->color = e->color, n->layer = e->layer, n->ax = e->ax, n->ay = e->ay;
     // the depth: the scene's own at full eye size when the frame had one, else the game's quarter-size copy (480 x 270,
     // always whole). Each is read through its own filled part: with dynamic resolution the colour fills 0.89 of its image
@@ -1133,6 +1155,17 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
     }
     memcpy(u.sky, cfg.sky, sizeof cfg.sky), u.sky[3] = cfg.skymix;
     memcpy(u.fd, fade_c, sizeof fade_c), u.fd[3] = fade_r, u.fw[0] = fade_w, u.fw[3] = mode == EDGE_FADE && cfg.round;
+    if (mode == EDGE_FADE && ow == 1 && cfg.border) {  // (narrower the nearer the table's centre is to it: Link stays lit there)
+        const float d[4] = {fade_c[0], fade_c[2], WORLD_X - fade_c[0], WORLD_Z - fade_c[2]};
+        u.wb[2] = WORLD_X, u.wb[3] = WORLD_Z;
+        for (int i = 0; i < 4; i++) u.wk[i] = fminf(fmaxf(d[i] * 0.6f, 0.5f), 8.0f);
+    }
+    // (fade) no new picture for a while: the game shows its pause screens over a still. It keeps the view it was drawn
+    // from, so a turned head comes to its frame, a straight cut
+    if (mode == EDGE_FADE && cfg.still > 0) {
+        float old = (float)(plat_now_ns() / 1e9 - noted[eye].t);
+        u.rc[2] = cfg.still * fminf(fmaxf((old - 0.25f) / 0.5f, 0.0f), 1.0f);
+    }
     if (fitted && cut) {
         memcpy(u.dq, drawn, sizeof drawn);
         u.dk[0] = 1, u.dk[1] = FADE_CUT_BAND, u.dk[2] = FADE_CUT_MARGIN;
