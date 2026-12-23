@@ -52,14 +52,16 @@ falls back to it for the lists it can't do in one run.
 - **Render scale:** scalable targets are allocated at the eye size. The scale is anisotropic (0.9 x 1.6 for 1728²).
 - **UI size:** the window image, the texture it is copied into for the present and the HUD clone (`TexBackend.ui`) are
   1920x1080, the HUD image's size, whatever size the eyes have or are drawn at (`textures.c tex_ui`,
-  `device.c vr_ui_scale`). The present copies them 1:1. The scene's last image isn't one of them, though it carries the
-  `presented` mark too: on the title and the file select the game copies it into the window image, and that copy takes
-  its centre 16:9 part. They are never twinned and no foveation map goes into their passes. Pictures with the eyes' shape drawn over the
-  whole window (a scene copy, the pause screen's backdrop, fades) are stretched so that the panel shows their centre
-  16:9 part. The scene's depth has the eyes' size, so a UI pass over it gets a cleared depth of its own
-  (`vk_ui_depth_view`). `LARECOMP_VR_UI_SCALE=<f>`: another size, 1.5 is 2880x1620. `LARECOMP_VR_UI_SCALE=0`: these
-  images have the eyes' size and scale too, the UI is a 16:9 box in their middle and the present crops it: 1152x648 with
-  the eyes at 1152 px, 1728x972 at 1728.
+  `device.c vr_ui_scale`). They are never twinned, no foveation map goes into their passes, and the present copies them
+  1:1. The scene's depth has the eyes' size, so a UI pass over it gets a cleared depth of its own (`vk_ui_depth_view`).
+  Pictures with the eyes' shape drawn over the whole window (a scene copy, the pause screen's backdrop, fades) are
+  stretched so that the panel shows their centre 16:9 part.
+  - The scene's last image has the `presented` mark too, because on the title and the file select the game copies it into
+    the window image. It keeps the eyes' size and its twin: in play the eye composite reads it. That copy takes its
+    centre 16:9 part.
+  - `LARECOMP_VR_UI_SCALE=<f>`: another size, 1.5 is 2880x1620. `LARECOMP_VR_UI_SCALE=0`: these images have the eyes'
+    size and scale too, the UI is a 16:9 box in their middle and the present crops it: 1152x648 with the eyes at
+    1152 px, 1728x972 at 1728.
 - **Pose:** one `xrLocateViews` per game frame, at the frame's first camera draw (`xr_latch_views_id`). Each eye
   output keeps the latch it was rendered with (`stereo_note_composite`). When the outputs are drawn into a set's eye
   images, the set's projection layer gets those latches' poses (`stereo_set_views` -> `xr_set_views`), so a set that
