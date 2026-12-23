@@ -1471,7 +1471,8 @@ static void compositeView(int frame, const XrFrameEndInfo* ei) {
         Chain* c = chainOf(q->subImage.swapchain);
         if (!c || c->lastReleased < 0 || !spaceOf(q->space)) continue;
         int iw = q->subImage.imageRect.extent.width, ih = q->subImage.imageRect.extent.height;
-        uint8_t* img = mockvk_read_rgba(c->images, c->lastReleased, q->subImage.imageArrayIndex, iw, ih);
+        int ix = q->subImage.imageRect.offset.x, iy = q->subImage.imageRect.offset.y, stride = ix + iw;  // (read from 0,0)
+        uint8_t* img = mockvk_read_rgba(c->images, c->lastReleased, q->subImage.imageArrayIndex, stride, iy + ih);
         if (!img) continue;
         Pose qp = pcompose(spaceInStage(spaceOf(q->space), ts), fromXr(q->pose));
         Q qi = qconj(qp.q);
@@ -1487,7 +1488,7 @@ static void compositeView(int frame, const XrFrameEndInfo* ei) {
                 if (t <= 0) continue;
                 float u = (o.x + d.x * t) / q->size.width + 0.5f, v = 0.5f - (o.y + d.y * t) / q->size.height;
                 if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
-                const uint8_t* s = img + 4 * ((int)(v * ih) * iw + (int)(u * iw));
+                const uint8_t* s = img + 4 * ((iy + (int)(v * ih)) * stride + ix + (int)(u * iw));
                 float a = blend ? s[3] / 255.0f : 1;
                 float* p = acc + 3 * (y * OW + x);
                 for (int k = 0; k < 3; k++) p[k] = srgbToLin(s[k]) + p[k] * (1 - a);
