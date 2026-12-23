@@ -478,6 +478,8 @@ static void frame_inbetweens(void) {
         uint64_t seq;
         uint32_t filled[2][2] = {{0}};
         uint32_t stale = g_cam_stale;
+        extern void ib_motion(int k, int n, uint64_t frame, bool (*eye_target)(int, VkImage *, VkImageView *, VkFormat *, VkExtent2D *));
+        ib_motion(k, n, frame, ib_target);  // (LARECOMP_XR_INBETWEEN_MOTION: the time its moving things are drawn at)
         int drawn = stereo_inbetween(ib_target, &seq, filled);
         st.stale += g_cam_stale != stale;  // (a camera changed since the replay's latch: the game's own drawn there)
         renderer_set_scale(sx, sy);

@@ -55,6 +55,13 @@ uint32_t interp_handles(const uint64_t **out);
 // interp_replay_lock and interp_replays_allowed then mean that frame), not this one; whether it was logged whole
 void interp_replay_last(bool on);
 bool interp_last_logged(void);
+// (LARECOMP_XR_INBETWEEN_MOTION=1, interp.c "moving things at each refresh's own time") on; the time of what is being
+// drawn between the frame before (0) and the frame (1); as it is from here on; replays from here on at t (false: as it was)
+bool interp_motion(void);
+float interp_motion_t(void);
+float interp_motion_last_t(void);  // (the frame rotated out) what its own images were drawn at
+void interp_motion_cancel(void);
+bool interp_motion_replay(float t);
 // (stereo) a replay's place in the frame's draws: eye 1's run of a list starts where eye 0's did
 void interp_replay_mark(uint32_t m[3]);
 void interp_replay_rewind(const uint32_t m[3]);

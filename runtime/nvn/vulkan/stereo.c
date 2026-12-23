@@ -9,6 +9,7 @@
 #include "../../platform.h"
 #include "../../rt.h"
 #include "../cam_override.h"
+#include "../interp.h"
 #include "foveation.h"
 #ifdef LARECOMP_HAVE_XR
 #include "../../xr/xr.h"
@@ -191,9 +192,60 @@ static void eye_proj(const float fov[4], const float like[16], float p[16]) {
     p[14] = -1;
 }
 
+// The table f steps from a to b past b, dt seconds apart (f -1: a's, 0: b's): the anchor, A and s linearly, R by the same
+// turn. Not over a cut or a snap (a step no follow makes in one frame) or a blink: then b as it is.
+static bool rig_step(const RigAt *a, const RigAt *b, float f, float dt, XrRigPose *out) {
+    *out = b->rp;
+    if (!a->ok || !b->ok || xr_rig_fade() > 0.001f) return false;
+    float dA = 0, dP = 0;
+    for (int i = 0; i < 3; i++)
+        dA += (b->rp.A[i] - a->rp.A[i]) * (b->rp.A[i] - a->rp.A[i]), dP += (b->rp.anchor[i] - a->rp.anchor[i]) * (b->rp.anchor[i] - a->rp.anchor[i]);
+    const float *Ra = a->rp.R, *Rb = b->rp.R;
+    float D[9];  // Rb * Ra^T: the table's turn from a to b (app space)
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) D[r * 3 + c] = Rb[r * 3 + 0] * Ra[c * 3 + 0] + Rb[r * 3 + 1] * Ra[c * 3 + 1] + Rb[r * 3 + 2] * Ra[c * 3 + 2];
+    float w[3] = {0.5f * (D[7] - D[5]), 0.5f * (D[2] - D[6]), 0.5f * (D[3] - D[1])};
+    float sn = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    // (per game frame: 2 units of anchor is 120 a second, past any follow; 5 cm of table, 3 degrees of turn, 2% of size)
+    if (dP > 4.0f * (dt / 0.0167f) * (dt / 0.0167f) || dA > 0.0025f || sn > 0.052f || fabsf(b->rp.s - a->rp.s) > 0.02f * b->rp.s) return false;
+    for (int i = 0; i < 3; i++)
+        out->anchor[i] = b->rp.anchor[i] + (b->rp.anchor[i] - a->rp.anchor[i]) * f, out->A[i] = b->rp.A[i] + (b->rp.A[i] - a->rp.A[i]) * f;
+    out->s = b->rp.s + (b->rp.s - a->rp.s) * f;
+    if (sn > 1e-7f) {  // (Rodrigues: f times the turn, then b's)
+        float th = asinf(fminf(sn, 1.0f)) * f, k[3] = {w[0] / sn, w[1] / sn, w[2] / sn}, c = cosf(th), s1 = sinf(th), E[9];
+        for (int r = 0; r < 3; r++)
+            for (int cc = 0; cc < 3; cc++) {
+                float kk[3][3] = {{0, -k[2], k[1]}, {k[2], 0, -k[0]}, {-k[1], k[0], 0}}, k2 = 0;
+                for (int j = 0; j < 3; j++) k2 += kk[r][j] * kk[j][cc];
+                E[r * 3 + cc] = (r == cc) + s1 * kk[r][cc] + (1 - c) * k2;
+            }
+        for (int r = 0; r < 3; r++)
+            for (int cc = 0; cc < 3; cc++) out->R[r * 3 + cc] = E[r * 3 + 0] * Rb[0 * 3 + cc] + E[r * 3 + 1] * Rb[1 * 3 + cc] + E[r * 3 + 2] * Rb[2 * 3 + cc];
+    }
+    return true;
+}
+
+// The table carried on from the latch before (a) to the output's (b) for `ahead` more seconds at the same rate. Not over
+// latches too close or too far apart to give a rate either.
+static bool rig_ahead(const RigAt *a, const RigAt *b, float ahead, XrRigPose *out) {
+    *out = b->rp;
+    if (!a->t || !b->t || ahead <= 0) return false;
+    float dt = (float)((b->t - a->t) / 1e9);
+    if (dt < 0.004f || dt > 0.05f) return false;
+    return rig_step(a, b, ahead / dt, dt, out);
+}
+// (LARECOMP_XR_INBETWEEN_MOTION, interp.c) the table at the time the frame's things are drawn at: between the frame before's (a) and
+// its own (b). Where it jumped the frame is drawn as it is.
+static XrRigPose rig_drawn(const RigAt *a, const RigAt *b) {
+    XrRigPose rp = b->rp;
+    float t = interp_motion_t();
+    if (t < 1 && !rig_step(a, b, t - 1, 1.0f / 60, &rp)) interp_motion_cancel();
+    return rp;
+}
+
 // (the in-betweens, inbetween.c: a frame's lists run again for a later refresh) the latch of a replay takes these views,
-// located for that refresh, on the table as the frame drew it: no rig or anchor update (the table moves on game frames
-// only), and the game's culling fit is left alone (cam_override.c)
+// located for that refresh, on the table as the frame has it (rig_drawn): no rig or anchor update (the table moves on game
+// frames only), and the game's culling fit is left alone (cam_override.c)
 static struct { bool on; XrEyeView ev[2]; uint64_t id; } g_rp;
 void stereo_replay_views(const XrEyeView ev[2], uint64_t id) {
     g_rp.on = true, g_rp.id = id;
@@ -204,10 +256,11 @@ void stereo_replay_views_off(void) { g_rp.on = false; }
 static bool eye_fn_replay(const CamLatch *l, float V[2][16], float P[2][16]) {
     if (!g_rv.rig.ok || g_test > 0) { g_rv.ok = false; return false; }
     if (!cfg.init) cfg_init();
-    const XrRigPose *rp = &g_rv.rig.rp;
+    XrRigPose rp = rig_drawn(&g_rv.rig_prev, &g_rv.rig);
+    memcpy(g_table.anchor, rp.anchor, 12);
     for (int e = 0; e < 2; e++) {
         float E[3];
-        eye_view(&g_rp.ev[e], rp, V[e], E);
+        eye_view(&g_rp.ev[e], &rp, V[e], E);
         eye_proj(g_rp.ev[e].fov, l->ref.P, P[e]);
         if (cfg.near_ > 0) {
             float f = l->far_, n = cfg.near_;
@@ -254,6 +307,9 @@ static bool eye_fn(const CamLatch *l, const float pivot_in[3], float V[2][16], f
     XrRigPose rp;
     xr_rig_update(&ri, &rp);
     memcpy(pivot, rp.anchor, 12);
+    g_rv.rig_prev = g_rv.rig;
+    g_rv.rig = (RigAt){true, rp, xr_latch_time(vid)};
+    rp = rig_drawn(&g_rv.rig_prev, &g_rv.rig);
     g_table.ok = true, g_table.room = rp.area != XR_RIG_OPEN, g_table.zone = ri.zone;
     memcpy(g_table.anchor, rp.anchor, 12), memcpy(g_table.lo, ri.zlo, 12), memcpy(g_table.hi, ri.zhi, 12);
     cam_override_table_anchor(pivot);  // (the culling fit centres the table here)
@@ -297,8 +353,6 @@ static bool eye_fn(const CamLatch *l, const float pivot_in[3], float V[2][16], f
         }
     }
     g_rv.ok = true, g_rv.id = vid;
-    g_rv.rig_prev = g_rv.rig;
-    g_rv.rig = (RigAt){true, rp, xr_latch_time(vid)};
     memcpy(g_rv.ev, ev, sizeof ev);
     fov_note_views((const float[2][4]){{ev[0].orientation[0], ev[0].orientation[1], ev[0].orientation[2], ev[0].orientation[3]},
                                       {ev[1].orientation[0], ev[1].orientation[1], ev[1].orientation[2], ev[1].orientation[3]}},
@@ -327,44 +381,6 @@ bool stereo_eye_matrices(int eye, float V[16], float P[16]) {
     memcpy(V, g_out[eye].V, 64), memcpy(P, g_out[eye].P, 64);
     return true;
 }
-
-#ifdef LARECOMP_HAVE_XR
-// The table carried on from the latch before (a) to the output's (b) for `ahead` more seconds at the same rate: the
-// anchor, A and s linearly, R by the same turn. Not over a cut or a snap (a step no follow makes in one frame), a blink,
-// or latches too close or too far apart to give a rate: then b as it is.
-static bool rig_ahead(const RigAt *a, const RigAt *b, float ahead, XrRigPose *out) {
-    *out = b->rp;
-    if (!a->ok || !b->ok || !a->t || !b->t || ahead <= 0 || xr_rig_fade() > 0.001f) return false;
-    float dt = (float)((b->t - a->t) / 1e9);
-    if (dt < 0.004f || dt > 0.05f) return false;
-    float f = ahead / dt, dA = 0, dP = 0;
-    for (int i = 0; i < 3; i++)
-        dA += (b->rp.A[i] - a->rp.A[i]) * (b->rp.A[i] - a->rp.A[i]), dP += (b->rp.anchor[i] - a->rp.anchor[i]) * (b->rp.anchor[i] - a->rp.anchor[i]);
-    const float *Ra = a->rp.R, *Rb = b->rp.R;
-    float D[9];  // Rb * Ra^T: the table's turn from a to b (app space)
-    for (int r = 0; r < 3; r++)
-        for (int c = 0; c < 3; c++) D[r * 3 + c] = Rb[r * 3 + 0] * Ra[c * 3 + 0] + Rb[r * 3 + 1] * Ra[c * 3 + 1] + Rb[r * 3 + 2] * Ra[c * 3 + 2];
-    float w[3] = {0.5f * (D[7] - D[5]), 0.5f * (D[2] - D[6]), 0.5f * (D[3] - D[1])};
-    float sn = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
-    // (per game frame: 2 units of anchor is 120 a second, past any follow; 5 cm of table, 3 degrees of turn, 2% of size)
-    if (dP > 4.0f * (dt / 0.0167f) * (dt / 0.0167f) || dA > 0.0025f || sn > 0.052f || fabsf(b->rp.s - a->rp.s) > 0.02f * b->rp.s) return false;
-    for (int i = 0; i < 3; i++)
-        out->anchor[i] = b->rp.anchor[i] + (b->rp.anchor[i] - a->rp.anchor[i]) * f, out->A[i] = b->rp.A[i] + (b->rp.A[i] - a->rp.A[i]) * f;
-    out->s = b->rp.s + (b->rp.s - a->rp.s) * f;
-    if (sn > 1e-7f) {  // (Rodrigues: f times the turn, then b's)
-        float th = asinf(fminf(sn, 1.0f)) * f, k[3] = {w[0] / sn, w[1] / sn, w[2] / sn}, c = cosf(th), s1 = sinf(th), E[9];
-        for (int r = 0; r < 3; r++)
-            for (int cc = 0; cc < 3; cc++) {
-                float kk[3][3] = {{0, -k[2], k[1]}, {k[2], 0, -k[0]}, {-k[1], k[0], 0}}, k2 = 0;
-                for (int j = 0; j < 3; j++) k2 += kk[r][j] * kk[j][cc];
-                E[r * 3 + cc] = (r == cc) + s1 * kk[r][cc] + (1 - c) * k2;
-            }
-        for (int r = 0; r < 3; r++)
-            for (int cc = 0; cc < 3; cc++) out->R[r * 3 + cc] = E[r * 3 + 0] * Rb[0 * 3 + cc] + E[r * 3 + 1] * Rb[1 * 3 + cc] + E[r * 3 + 2] * Rb[2 * 3 + cc];
-    }
-    return true;
-}
-#endif
 
 bool stereo_eye_view_at(int eye, const float q[4], const float pos[3], const float fov[4], float follow_s, float V[16], float P[16],
                         bool *followed) {

@@ -79,6 +79,7 @@ typedef struct {
     uint32_t plan_first, plan_n; uint8_t plan_switch;  // its rotation blocks (interp_prepare's plans)
     int32_t dup;    // an earlier-decided copy with the same bytes in all three frames (frame_end): its blend is this one's
     uint8_t still;  // unchanged since the previous frame (interp_prepare's first image): shown as it is, never blended
+    uint8_t mo;     // (motion_cb) MO_*: what the frame's own images showed
 } CbRec;
 typedef struct {
     uint64_t key; uint32_t occ, first_cb, ncb;
@@ -109,6 +110,7 @@ static Frame *rsrc(void) { return rp_last ? prev : cur; }
 static bool prev_valid, frame_open, force_cut, can_blend;
 static _Atomic uint64_t called[256];  // the game thread's present call time per frame (interp_stamp)
 static uint8_t *blend_bytes; static uint64_t blend_n, blend_cap;
+static bool rp_blend;  // (interp_motion_replay) the frame rotated out is replayed blended, not as it was
 
 #define GROW(p, n, cap, init) do { if ((n) >= (cap)) { (cap) = (cap) ? (cap) * 2 : (init); (p) = realloc((p), sizeof *(p) * (cap)); } } while (0)
 
@@ -117,6 +119,8 @@ static uint8_t *blend_bytes; static uint64_t blend_n, blend_cap;
 static uint64_t occ_keys[1 << HBITS]; static uint32_t occ_cnt[1 << HBITS];
 static uint64_t m_keys[1 << HBITS]; static uint32_t m_occ[1 << HBITS]; static int32_t m_idx[1 << HBITS];
 
+static void motion_begin(void);
+static const void *motion_cb(uint32_t ci, const void *src);
 static uint32_t next_occ(uint64_t key) {
     uint32_t h = (uint32_t)(key * 0x9E3779B97F4A7C15ull >> (64 - HBITS));
     for (int i = 0; i < (1 << HBITS); i++, h = (h + 1) & ((1 << HBITS) - 1)) {
@@ -410,6 +414,7 @@ bool interp_list_submitted(uint64_t handle) {
     bool first = !frame_open;
     if (first) {
         frame_open = true;
+        motion_begin();
         memset(occ_keys, 0, sizeof occ_keys);
         cur->free_gen = atomic_load(&free_gen);
         atomic_store(&free_kinds, 0);
@@ -465,7 +470,7 @@ const void *interp_cbuf(int stage, int k, int slot, const void *src, uint64_t si
         CbRec *c = &F->cbs[rp_cb];
         if (c->stage != stage || c->slot != slot || c->size != size) { st_replay_cb_miss++; return src; }
         rp_cb++;
-        return c->blend >= 0 && !rp_last ? blend_bytes + c->blend : F->bytes + c->off;
+        return c->blend >= 0 && (!rp_last || rp_blend) ? blend_bytes + c->blend : F->bytes + c->off;
     }
     if (!frame_open || !cur->ndraws) return src;
     DrawRec *d = &cur->draws[cur->ndraws - 1];
@@ -480,12 +485,12 @@ const void *interp_cbuf(int stage, int k, int slot, const void *src, uint64_t si
     c->used = stage >= 2 ? 0 : (uint32_t)(used && used < size ? used : size);  // (stage 2, 3: a texture entry, 4, 5: the storage addresses bound - never compared)
     c->addr = (uint64_t)(uintptr_t)src;
     c->prev_off = c->blend = c->prev2_off = -1;
-    c->snap = 0, c->maxd = -1, c->dup = -1, c->still = 0;
+    c->snap = 0, c->maxd = -1, c->dup = -1, c->still = c->mo = 0;
     memcpy(cur->bytes + cur->nbytes, src, size);
     cur->nbytes += (size + 15) & ~15ull;
     d->ncb++;
     last_cb = (int32_t)cur->ncbs - 1;
-    return src;
+    return motion_cb((uint32_t)last_cb, src);
 }
 
 // Storage read through gmem (the light lists, a per-frame table): its bytes at execution time, once per range per
@@ -803,7 +808,7 @@ static void dump_frames(void) {
     }
 }
 
-bool interp_frame_end(bool log_next) {
+static bool frame_end(bool log_next) {
     double t0 = plat_now_ns() / 1e6;
     s_frame_no++;
     bool was_open = frame_open;
@@ -1178,6 +1183,164 @@ static RotPlan *plans; static uint32_t nplans, plans_cap;
 static uint64_t frame_serial;  // (interp_frame_rotate's count)
 static uint64_t plans_serial = ~0ull;
 
+// One buffer's image at t (interp_prepare; i: its number, planned: its rotation blocks are found already), cc->size bytes
+static void blend_cb(CbRec *cc, uint32_t i, const float *a, const float *b, const float *a2, bool planned, float t, float *out) {
+    uint32_t nf = cc->used / 4;
+    // A buffer that jumped shows this frame's values whole (letsgo-recomp's rule: a matrix with some elements
+    // snapped and others blended shears and shrinks the model; the earlier per-element snap did that).
+    // LARECOMP_INTERP_SNAP=elem: the old per-element snap (research).
+    static int snap_elem = -1, toggles = -1, rot_on = -1, halfway = -1;
+    if (snap_elem < 0) {
+        const char *e = getenv("LARECOMP_INTERP_SNAP"); snap_elem = e && !strcmp(e, "elem");
+        e = getenv("LARECOMP_INTERP_TOGGLE"); toggles = !e || atoi(e);  // =0: blend toggling values too (research)
+        e = getenv("LARECOMP_INTERP_ROT"); rot_on = !e || atoi(e);  // =0: rotations blend element-wise (research)
+        e = getenv("LARECOMP_INTERP_HALFWAY"); halfway = !e || atoi(e);  // =0: switched values show this frame's at once
+    }
+    if (cc->snap && !snap_elem) { memcpy(out, b, cc->size); return; }
+    float cut = cut_threshold();
+    // An element back at its value of two frames ago alternates (dither offsets, frame parity, a jitter) - it is
+    // not moving: it keeps this frame's value instead of a midpoint neither frame shows (a2: that frame's, or NULL).
+    // rotation blocks first (rows of 4 elements): their 3x3 parts are done, the rest goes through the rules below
+    static uint8_t *done; static uint32_t done_cap;
+    if (nf > done_cap) { done_cap = nf * 2; done = realloc(done, done_cap); }
+    memset(done, 0, nf);
+    if (rot_on) {
+        if (!planned) {  // (the frame's first image: find the blocks; the later images reuse the plans)
+            float loose = cc->stage == 0 && cc->slot >= 2 ? 0.35f : 0.02f;
+            cc->plan_first = nplans, cc->plan_switch = 0;
+            for (uint32_t r = 0; r + 3 <= nf / 4;) {
+                const float *ra = a + r * 4, *rb = b + r * 4;
+                if (nplans == plans_cap) { plans_cap = plans_cap ? plans_cap * 2 : 4096; plans = realloc(plans, sizeof *plans * plans_cap); }
+                RotPlan *P = &plans[nplans];
+                if (!memcmp(ra, rb, 48) || !rot_plan(ra, rb, a2 ? a2 + r * 4 : NULL, loose, P)) { r++; continue; }
+                P->cb = i, P->row = r;
+                cc->plan_switch |= P->kind == 2;
+                nplans++;
+                r += 3;
+            }
+            cc->plan_n = nplans - cc->plan_first;
+        }
+        for (uint32_t k = cc->plan_first; k < cc->plan_first + cc->plan_n; k++) {
+            const RotPlan *P = &plans[k];
+            rot_apply(P, a + P->row * 4, b + P->row * 4, t, out + P->row * 4);
+            memset(done + P->row * 4, 1, 12);
+        }
+        // One turn past the switch angle switches the whole buffer half-way: a skeleton's bones together (Link
+        // turning round: his body's bones switched while the hat's and hair's, turned a little less, blended
+        // through a quarter turn - the hat stretched into a long curve for an image)
+        if (cc->plan_switch) {
+            memcpy(out, t < 0.5f ? a : b, nf * 4);
+            memcpy((uint8_t *)out + nf * 4, (const uint8_t *)b + nf * 4, cc->size - nf * 4);
+            return;
+        }
+    }
+    // A fragment stage buffer with an element exactly zero in one frame and not in the other is a list whose
+    // slots switch on or off - the game's light list, which fills its slots in a different order as Link walks
+    // (a slot held light A, was empty, then held light B; light A moved to another slot) - not motion: the whole
+    // buffer shows this frame's list. Blended per element, an in-between drew lights at half strength or not at
+    // all: the Angler's Tunnel water darker for single images, now and then (2026-11-03). The vertex stage keeps
+    // blending (a position or matrix element can pass through an exact zero while it moves); values near zero
+    // (denormal leftovers, 1e-15) don't count, nor a value back at its value of two frames ago (the toggle
+    // rule shows this frame's: in Mabe Village 16-30 buffers an image, which then kept blending their other values).
+    // Nor rounding noise beside large values in its row of four (#899: after an NPC talk the camera block's
+    // fragment-stage copy held 0.445, -1.9e-06, -254.3, 254.5 and the -1.9e-06 went to 0 and back as the camera
+    // zoomed out - the whole block showed this frame's camera while the vertex stage blended it, and the
+    // tilt-shift blur and the near-camera dither fade of those in-betweens went wrong: flicker).
+    // LARECOMP_INTERP_ZERO_SWITCH=0: blended (research).
+    static int zero_switch = -1;
+    if (zero_switch < 0) { const char *e = getenv("LARECOMP_INTERP_ZERO_SWITCH"); zero_switch = !e || atoi(e); }
+    // The light lists themselves (fragment stage, 2 KB and over) come in two copies the game writes in turn, each
+    // listing the lights in its own order: paired slot by slot with the other copy, a light was blended with
+    // another light (the values both copies hold alike show up as toggling elements). Any element toggling: the
+    // whole list is this frame's.
+    bool onoff = false;
+    if (zero_switch && cc->stage == 1)
+        for (uint32_t q = 0; q < nf && !onoff; q++) {
+            bool tog = toggles && a2 && a2[q] == b[q] && a[q] != b[q];  // (back at its value of two frames ago)
+            if (!done[q] && tog && cc->size >= 2048) { onoff = true; break; }
+            if (done[q] || tog || (a[q] == 0) == (b[q] == 0)) continue;
+            float v = fmaxf(fabsf(a[q]), fabsf(b[q])), row = 0;
+            for (uint32_t r = q & ~3u; r < (q & ~3u) + 4 && r < nf; r++) row = fmaxf(row, fmaxf(fabsf(a[r]), fabsf(b[r])));
+            onoff = v > 1e-6f && v > 1e-5f * row;
+        }
+    s_onoff += onoff;
+    for (uint32_t q = 0; q < nf; q++) {
+        if (done[q]) continue;
+        if (onoff) { out[q] = b[q]; continue; }
+        float av = a[q], bv = b[q], d = bv - av;
+        bool toggle = toggles && a2 && a2[q] == bv && av != bv;
+        s_toggled += toggle;
+        if (toggle) {  // LARECOMP_INTERP_LOG_TOGGLES=1 (debug): each toggling element (at most 400 lines a second)
+            static int lt = -1, nl;
+            static uint64_t sec;
+            if (lt < 0) lt = getenv("LARECOMP_INTERP_LOG_TOGGLES") && atoi(getenv("LARECOMP_INTERP_LOG_TOGGLES"));
+            uint64_t now = plat_now_ns() / 1000000000ull;
+            if (now != sec) sec = now, nl = 0;
+            if (lt && nl++ < 400)
+                LOG("[interp-toggle] f%llu t %.2f cb %u stage %d slot %d size %u addr %llx elem %u: %g, %g, %g\n",
+                    (unsigned long long)s_frame_no, t, i, cc->stage, cc->slot, cc->size, (unsigned long long)cc->addr, q,
+                    a2[q], av, bv);
+        }
+        if (!blendable(av, bv) || toggle || (cc->snap && fabsf(d) > cut + 0.05f * fmaxf(fabsf(av), fabsf(bv)))) { out[q] = bv; continue; }
+        // Values that are whole numbers in both frames and changed by one or more are a selection, not motion
+        // (a texture's frame, a mode): this frame's - unless the value took the same step the frame before (a
+        // frame counter, 1127 -> 1128 every frame: time, blended). Dusklight never blends a texture-swap
+        // animation (src/dusk/interp/material.cpp: a texNo track that changed is left at the sim frame's value).
+        // A switch shows the previous frame's value until half-way and this frame's after (letsgo-recomp: values
+        // that held still, then changed, switch half-way): the change lands between the two frames, as it did.
+        static long log_rules = -1;  // LARECOMP_INTERP_LOG_RULES=<frame> (research): the rules' decisions for 5 frames from there
+        if (log_rules < 0) { const char *e = getenv("LARECOMP_INTERP_LOG_RULES"); log_rules = e ? atol(e) : 0; }
+        bool lr = log_rules && (long)s_frame_no >= log_rules && (long)s_frame_no < log_rules + 5;
+        if (av == rintf(av) && bv == rintf(bv) && fabsf(d) >= 1.0f && (!a2 || (a2[q] == rintf(a2[q]) && av - a2[q] != d))) {
+            if (lr) LOG("[interp-rule] f%llu whole-number cb %u stage %d slot %d elem %u: %g, %g -> %g\n", (unsigned long long)s_frame_no, i, cc->stage, cc->slot, q, a2 ? a2[q] : NAN, av, bv);
+            out[q] = halfway && t < 0.5f ? av : bv; s_integral++; continue;
+        }
+        // A texture translation that scrolls a little every frame and wraps (0.98 -> 0.01) changed by nearly a
+        // whole tile: blended, the wrap's midpoint is on screen for an image (the water's ripples jumping back).
+        // When the change less a whole number of tiles is the step the value took the frame before, it is a
+        // wrap: blend along the short way, which texture addressing wraps back (Dusklight's
+        // sample_texture_translation, src/dusk/interp/material.cpp: a whole-tile jump between adjacent keys
+        // continues the translation linearly).
+        // (only values that look like texture coordinates: inside (-1, 1) and not a whole number at either end -
+        // a lighting weight that faded 0.1, 0.05 and then jumped to 1 is no wrap, though its wrapped step matches)
+        if (a2 && fabsf(d) >= 0.9f && fabsf(av) < 1 && fabsf(bv) < 1 && av != rintf(av) && bv != rintf(bv)) {
+            float k = rintf(d), dw = d - k, s = av - a2[q];
+            if (k != 0 && dw != 0 && fabsf(dw) < 0.5f && fabsf(s - dw) <= 0.1f * fabsf(dw) + 1e-5f) {
+                if (lr) LOG("[interp-rule] f%llu wrap cb %u stage %d slot %d elem %u: %g, %g -> %g\n", (unsigned long long)s_frame_no, i, cc->stage, cc->slot, q, a2[q], av, bv);
+                out[q] = av + dw * t; s_wraps++; continue;
+            }
+        }
+        // A discontinuity: a change over half the value's size and over eight times the step it took the frame
+        // before (a lighting weight jumping 0.05 -> 1, Link's facing turning in one frame) is a switch, not motion:
+        // switched half-way (above), as Dusklight shows an animation that was not continuous this tick unblended
+        // (src/dusk/interp/material.cpp, Update::~Update's `continuous`). Blended, the in-between showed a
+        // state neither frame has (the village 5% darker for one image).
+        if (a2 && fabsf(d) > 0.5f * fmaxf(fabsf(av), fabsf(bv)) && fabsf(d) > 8.0f * fabsf(av - a2[q]) + 1e-4f) {
+            if (lr) LOG("[interp-rule] f%llu discontinuity cb %u stage %d slot %d elem %u: %g, %g -> %g\n", (unsigned long long)s_frame_no, i, cc->stage, cc->slot, q, a2[q], av, bv);
+            out[q] = halfway && t < 0.5f ? av : bv; s_discont++; continue;
+        }
+        out[q] = av + d * t;
+    }
+    {   // LARECOMP_INTERP_LOG_ONOFF=1 (debug): elements of big buffers (light lists) that went from zero to a value or
+        // back and did not show this frame's value (at most 400 lines a second)
+        static int lo = -1, nl;
+        static uint64_t sec;
+        if (lo < 0) lo = getenv("LARECOMP_INTERP_LOG_ONOFF") && atoi(getenv("LARECOMP_INTERP_LOG_ONOFF"));
+        if (lo && cc->size >= 4096) {
+            uint64_t now = plat_now_ns() / 1000000000ull;
+            if (now != sec) sec = now, nl = 0;
+            for (uint32_t q = 0; q < nf && nl < 400; q++)
+                if ((a[q] == 0) != (b[q] == 0) && out[q] != b[q]) {
+                    nl++;
+                    LOG("[interp-onoff] f%llu t %.2f cb %u stage %d slot %d addr %llx elem %u: %g, %g, %g -> %g\n",
+                        (unsigned long long)s_frame_no, t, i, cc->stage, cc->slot, (unsigned long long)cc->addr, q,
+                        a2 ? a2[q] : NAN, a[q], b[q], out[q]);
+                }
+        }
+    }
+    memcpy((uint8_t *)out + nf * 4, (const uint8_t *)b + nf * 4, cc->size - nf * 4);
+}
+
 bool interp_prepare(float t) {
     if (!can_blend) return false;
     bool planned = plans_serial == frame_serial;
@@ -1202,163 +1365,7 @@ bool interp_prepare(float t) {
         }
         const float *a = (const float *)(prev->bytes + cc->prev_off), *b = (const float *)(cur->bytes + cc->off);
         float *out = (float *)(blend_bytes + blend_n);
-        uint32_t nf = cc->used / 4;
-        // A buffer that jumped shows this frame's values whole (letsgo-recomp's rule: a matrix with some elements
-        // snapped and others blended shears and shrinks the model; the earlier per-element snap did that).
-        // LARECOMP_INTERP_SNAP=elem: the old per-element snap (research).
-        static int snap_elem = -1, toggles = -1, rot_on = -1, halfway = -1;
-        if (snap_elem < 0) {
-            const char *e = getenv("LARECOMP_INTERP_SNAP"); snap_elem = e && !strcmp(e, "elem");
-            e = getenv("LARECOMP_INTERP_TOGGLE"); toggles = !e || atoi(e);  // =0: blend toggling values too (research)
-            e = getenv("LARECOMP_INTERP_ROT"); rot_on = !e || atoi(e);  // =0: rotations blend element-wise (research)
-            e = getenv("LARECOMP_INTERP_HALFWAY"); halfway = !e || atoi(e);  // =0: switched values show this frame's at once
-        }
-        if (cc->snap && !snap_elem) { memcpy(out, b, cc->size); cc->blend = (int64_t)blend_n; blend_n += (cc->size + 15) & ~15u; continue; }
-        float cut = cut_threshold();
-        // An element back at its value of two frames ago alternates (dither offsets, frame parity, a jitter) - it is
-        // not moving: it keeps this frame's value instead of a midpoint neither frame shows.
-        const float *a2 = cc->prev2_off >= 0 ? (const float *)(prev2->bytes + cc->prev2_off) : NULL;
-        // rotation blocks first (rows of 4 elements): their 3x3 parts are done, the rest goes through the rules below
-        static uint8_t *done; static uint32_t done_cap;
-        if (nf > done_cap) { done_cap = nf * 2; done = realloc(done, done_cap); }
-        memset(done, 0, nf);
-        if (rot_on) {
-            if (!planned) {  // (the frame's first image: find the blocks; the later images reuse the plans)
-                float loose = cc->stage == 0 && cc->slot >= 2 ? 0.35f : 0.02f;
-                cc->plan_first = nplans, cc->plan_switch = 0;
-                for (uint32_t r = 0; r + 3 <= nf / 4;) {
-                    const float *ra = a + r * 4, *rb = b + r * 4;
-                    if (nplans == plans_cap) { plans_cap = plans_cap ? plans_cap * 2 : 4096; plans = realloc(plans, sizeof *plans * plans_cap); }
-                    RotPlan *P = &plans[nplans];
-                    if (!memcmp(ra, rb, 48) || !rot_plan(ra, rb, a2 ? a2 + r * 4 : NULL, loose, P)) { r++; continue; }
-                    P->cb = i, P->row = r;
-                    cc->plan_switch |= P->kind == 2;
-                    nplans++;
-                    r += 3;
-                }
-                cc->plan_n = nplans - cc->plan_first;
-            }
-            for (uint32_t k = cc->plan_first; k < cc->plan_first + cc->plan_n; k++) {
-                const RotPlan *P = &plans[k];
-                rot_apply(P, a + P->row * 4, b + P->row * 4, t, out + P->row * 4);
-                memset(done + P->row * 4, 1, 12);
-            }
-            // One turn past the switch angle switches the whole buffer half-way: a skeleton's bones together (Link
-            // turning round: his body's bones switched while the hat's and hair's, turned a little less, blended
-            // through a quarter turn - the hat stretched into a long curve for an image)
-            if (cc->plan_switch) {
-                memcpy(out, t < 0.5f ? a : b, nf * 4);
-                memcpy((uint8_t *)out + nf * 4, (const uint8_t *)b + nf * 4, cc->size - nf * 4);
-                cc->blend = (int64_t)blend_n;
-                blend_n += (cc->size + 15) & ~15u;
-                continue;
-            }
-        }
-        // A fragment stage buffer with an element exactly zero in one frame and not in the other is a list whose
-        // slots switch on or off - the game's light list, which fills its slots in a different order as Link walks
-        // (a slot held light A, was empty, then held light B; light A moved to another slot) - not motion: the whole
-        // buffer shows this frame's list. Blended per element, an in-between drew lights at half strength or not at
-        // all: the Angler's Tunnel water darker for single images, now and then (2026-11-03). The vertex stage keeps
-        // blending (a position or matrix element can pass through an exact zero while it moves); values near zero
-        // (denormal leftovers, 1e-15) don't count, nor a value back at its value of two frames ago (the toggle
-        // rule shows this frame's: in Mabe Village 16-30 buffers an image, which then kept blending their other values).
-        // Nor rounding noise beside large values in its row of four (#899: after an NPC talk the camera block's
-        // fragment-stage copy held 0.445, -1.9e-06, -254.3, 254.5 and the -1.9e-06 went to 0 and back as the camera
-        // zoomed out - the whole block showed this frame's camera while the vertex stage blended it, and the
-        // tilt-shift blur and the near-camera dither fade of those in-betweens went wrong: flicker).
-        // LARECOMP_INTERP_ZERO_SWITCH=0: blended (research).
-        static int zero_switch = -1;
-        if (zero_switch < 0) { const char *e = getenv("LARECOMP_INTERP_ZERO_SWITCH"); zero_switch = !e || atoi(e); }
-        // The light lists themselves (fragment stage, 2 KB and over) come in two copies the game writes in turn, each
-        // listing the lights in its own order: paired slot by slot with the other copy, a light was blended with
-        // another light (the values both copies hold alike show up as toggling elements). Any element toggling: the
-        // whole list is this frame's.
-        bool onoff = false;
-        if (zero_switch && cc->stage == 1)
-            for (uint32_t q = 0; q < nf && !onoff; q++) {
-                bool tog = toggles && a2 && a2[q] == b[q] && a[q] != b[q];  // (back at its value of two frames ago)
-                if (!done[q] && tog && cc->size >= 2048) { onoff = true; break; }
-                if (done[q] || tog || (a[q] == 0) == (b[q] == 0)) continue;
-                float v = fmaxf(fabsf(a[q]), fabsf(b[q])), row = 0;
-                for (uint32_t r = q & ~3u; r < (q & ~3u) + 4 && r < nf; r++) row = fmaxf(row, fmaxf(fabsf(a[r]), fabsf(b[r])));
-                onoff = v > 1e-6f && v > 1e-5f * row;
-            }
-        s_onoff += onoff;
-        for (uint32_t q = 0; q < nf; q++) {
-            if (done[q]) continue;
-            if (onoff) { out[q] = b[q]; continue; }
-            float av = a[q], bv = b[q], d = bv - av;
-            bool toggle = toggles && a2 && a2[q] == bv && av != bv;
-            s_toggled += toggle;
-            if (toggle) {  // LARECOMP_INTERP_LOG_TOGGLES=1 (debug): each toggling element (at most 400 lines a second)
-                static int lt = -1, nl;
-                static uint64_t sec;
-                if (lt < 0) lt = getenv("LARECOMP_INTERP_LOG_TOGGLES") && atoi(getenv("LARECOMP_INTERP_LOG_TOGGLES"));
-                uint64_t now = plat_now_ns() / 1000000000ull;
-                if (now != sec) sec = now, nl = 0;
-                if (lt && nl++ < 400)
-                    LOG("[interp-toggle] f%llu t %.2f cb %u stage %d slot %d size %u addr %llx elem %u: %g, %g, %g\n",
-                        (unsigned long long)s_frame_no, t, i, cc->stage, cc->slot, cc->size, (unsigned long long)cc->addr, q,
-                        a2[q], av, bv);
-            }
-            if (!blendable(av, bv) || toggle || (cc->snap && fabsf(d) > cut + 0.05f * fmaxf(fabsf(av), fabsf(bv)))) { out[q] = bv; continue; }
-            // Values that are whole numbers in both frames and changed by one or more are a selection, not motion
-            // (a texture's frame, a mode): this frame's - unless the value took the same step the frame before (a
-            // frame counter, 1127 -> 1128 every frame: time, blended). Dusklight never blends a texture-swap
-            // animation (src/dusk/interp/material.cpp: a texNo track that changed is left at the sim frame's value).
-            // A switch shows the previous frame's value until half-way and this frame's after (letsgo-recomp: values
-            // that held still, then changed, switch half-way): the change lands between the two frames, as it did.
-            static long log_rules = -1;  // LARECOMP_INTERP_LOG_RULES=<frame> (research): the rules' decisions for 5 frames from there
-            if (log_rules < 0) { const char *e = getenv("LARECOMP_INTERP_LOG_RULES"); log_rules = e ? atol(e) : 0; }
-            bool lr = log_rules && (long)s_frame_no >= log_rules && (long)s_frame_no < log_rules + 5;
-            if (av == rintf(av) && bv == rintf(bv) && fabsf(d) >= 1.0f && (!a2 || (a2[q] == rintf(a2[q]) && av - a2[q] != d))) {
-                if (lr) LOG("[interp-rule] f%llu whole-number cb %u stage %d slot %d elem %u: %g, %g -> %g\n", (unsigned long long)s_frame_no, i, cc->stage, cc->slot, q, a2 ? a2[q] : NAN, av, bv);
-                out[q] = halfway && t < 0.5f ? av : bv; s_integral++; continue;
-            }
-            // A texture translation that scrolls a little every frame and wraps (0.98 -> 0.01) changed by nearly a
-            // whole tile: blended, the wrap's midpoint is on screen for an image (the water's ripples jumping back).
-            // When the change less a whole number of tiles is the step the value took the frame before, it is a
-            // wrap: blend along the short way, which texture addressing wraps back (Dusklight's
-            // sample_texture_translation, src/dusk/interp/material.cpp: a whole-tile jump between adjacent keys
-            // continues the translation linearly).
-            // (only values that look like texture coordinates: inside (-1, 1) and not a whole number at either end -
-            // a lighting weight that faded 0.1, 0.05 and then jumped to 1 is no wrap, though its wrapped step matches)
-            if (a2 && fabsf(d) >= 0.9f && fabsf(av) < 1 && fabsf(bv) < 1 && av != rintf(av) && bv != rintf(bv)) {
-                float k = rintf(d), dw = d - k, s = av - a2[q];
-                if (k != 0 && dw != 0 && fabsf(dw) < 0.5f && fabsf(s - dw) <= 0.1f * fabsf(dw) + 1e-5f) {
-                    if (lr) LOG("[interp-rule] f%llu wrap cb %u stage %d slot %d elem %u: %g, %g -> %g\n", (unsigned long long)s_frame_no, i, cc->stage, cc->slot, q, a2[q], av, bv);
-                    out[q] = av + dw * t; s_wraps++; continue;
-                }
-            }
-            // A discontinuity: a change over half the value's size and over eight times the step it took the frame
-            // before (a lighting weight jumping 0.05 -> 1, Link's facing turning in one frame) is a switch, not motion:
-            // switched half-way (above), as Dusklight shows an animation that was not continuous this tick unblended
-            // (src/dusk/interp/material.cpp, Update::~Update's `continuous`). Blended, the in-between showed a
-            // state neither frame has (the village 5% darker for one image).
-            if (a2 && fabsf(d) > 0.5f * fmaxf(fabsf(av), fabsf(bv)) && fabsf(d) > 8.0f * fabsf(av - a2[q]) + 1e-4f) {
-                if (lr) LOG("[interp-rule] f%llu discontinuity cb %u stage %d slot %d elem %u: %g, %g -> %g\n", (unsigned long long)s_frame_no, i, cc->stage, cc->slot, q, a2[q], av, bv);
-                out[q] = halfway && t < 0.5f ? av : bv; s_discont++; continue;
-            }
-            out[q] = av + d * t;
-        }
-        {   // LARECOMP_INTERP_LOG_ONOFF=1 (debug): elements of big buffers (light lists) that went from zero to a value or
-            // back and did not show this frame's value (at most 400 lines a second)
-            static int lo = -1, nl;
-            static uint64_t sec;
-            if (lo < 0) lo = getenv("LARECOMP_INTERP_LOG_ONOFF") && atoi(getenv("LARECOMP_INTERP_LOG_ONOFF"));
-            if (lo && cc->size >= 4096) {
-                uint64_t now = plat_now_ns() / 1000000000ull;
-                if (now != sec) sec = now, nl = 0;
-                for (uint32_t q = 0; q < nf && nl < 400; q++)
-                    if ((a[q] == 0) != (b[q] == 0) && out[q] != b[q]) {
-                        nl++;
-                        LOG("[interp-onoff] f%llu t %.2f cb %u stage %d slot %d addr %llx elem %u: %g, %g, %g -> %g\n",
-                            (unsigned long long)s_frame_no, t, i, cc->stage, cc->slot, (unsigned long long)cc->addr, q,
-                            a2 ? a2[q] : NAN, a[q], b[q], out[q]);
-                    }
-            }
-        }
-        memcpy((uint8_t *)out + nf * 4, (const uint8_t *)b + nf * 4, cc->size - nf * 4);
+        blend_cb(cc, i, a, b, cc->prev2_off >= 0 ? (const float *)(prev2->bytes + cc->prev2_off) : NULL, planned, t, out);
         cc->blend = (int64_t)blend_n;
         blend_n += (cc->size + 15) & ~15u;
     }
@@ -1371,8 +1378,220 @@ bool interp_prepare(float t) {
     return true;
 }
 
+// ---- the VR mode's moving things at each refresh's own time (LARECOMP_XR_INBETWEEN_MOTION=1; off by default)
+//
+// At 90 Hz with the game at 60 FPS the frames are shown for 2, 1, 2, 1 refreshes, and Link steps with them. Here what
+// a refresh shows of the world is a fixed time behind that refresh: at 90 Hz the world of frame N-1 + 1/3 and N for a
+// frame shown twice, N-1 + 2/3 for one shown once (then again 1/3, 1: every step is 2/3 of a frame).
+// The last of a frame's refreshes shows the frame itself, so the in-between replays stay as they are, and
+// the frame's own images are the ones between two frames. No image more: the frame's own execution draws them, its uniforms
+// blended with the frame's before as they are bound (motion_cb). The frame can't be matched whole then, but an object's
+// buffers sit at the addresses it had two frames ago ("Object identity" above), and frame N-1's match says which of its own were
+// that object's: a table made at N-1's end (motion_index) finds the partner by address. An object without one (just
+// appeared, a jump) shows this frame's.
+//   Not blended: the shared blocks (slots 0 and 1). The main camera's are the headset's (cam_override.c, before the log),
+//   on the table at the same time (stereo.c), and the light's stay this frame's in the shadow pass and its readers alike, so
+//   a shadow falls where its object is drawn.
+// Motion comes up to 2/3 of a frame later (11 ms at 90 Hz), the head's no later.
+//   LARECOMP_XR_INBETWEEN_MOTION_T=<t> (a test) the frame's own images at t always
+float xr_refreshes_avg(void) __attribute__((weak));  // (runtime/xr, inbetween.c: VR builds only)
+int xr_refreshes_of(int64_t vref) __attribute__((weak));
+int64_t xr_target_display_time(void) __attribute__((weak));
+bool inbetween_logging(void) __attribute__((weak));
+
+enum { MO_NONE, MO_BLENDED, MO_STILL, MO_JUMP, MO_ALONE };
+typedef struct { uint64_t addr; uint32_t size, gen; int32_t a, a2; uint8_t stage; } MoPair;  // a: N-1's copy, a2: N-2's
+typedef struct { uint64_t addr; uint32_t size, gen; int64_t off, blend; uint8_t stage, mo; } MoSeen;  // off: the raw copy
+static MoPair mo_pair[1 << HBITS]; static MoSeen mo_seen[1 << HBITS];
+static uint32_t mo_pair_gen, mo_seen_gen;
+static uint8_t *mo_bytes; static uint64_t mo_n, mo_cap;
+static float mo_t = 1;                      // the frame being executed: its own images' time (1: as it is)
+static uint64_t mo_serial = ~0ull;          // the frame (frame_serial) mo_pair is for
+static bool last_can_blend;                 // can_blend of the frame rotated out
+static float mo_last_t = 1;                 // mo_t of the frame rotated out
+static float rp_t = 1;                      // the replay's time (interp_motion_replay)
+static struct { uint64_t frames, cut, t[3], n[5], missed; double ms; } mo_st;
+
+bool interp_motion(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("LARECOMP_XR_INBETWEEN_MOTION");
+        on = e && atoi(e) > 0 && xr_wanted && xr_wanted() && xr_refreshes_of && xr_refreshes_avg && xr_target_display_time && inbetween_logging;
+        if (on) LOG("[motion] moving things at each refresh's own time (LARECOMP_XR_INBETWEEN_MOTION)\n");
+    }
+    return on;
+}
+float interp_motion_t(void) { return g_interp_replaying ? (rp_blend ? rp_t : 1) : frame_open ? mo_t : 1; }
+float interp_motion_last_t(void) { return mo_last_t; }
+void interp_motion_cancel(void) {  // (stereo.c: the table jumped)
+    if (g_interp_replaying) rp_blend = false;
+    else mo_t = 1;
+    mo_st.cut++;
+}
+
+static float motion_frame_t(void) {
+    static float test = -2;
+    if (test < -1) { const char *e = getenv("LARECOMP_XR_INBETWEEN_MOTION_T"); test = e ? (float)atof(e) : -1; }
+    if (test >= 0) return test;
+    float r = xr_refreshes_avg();
+    int n = xr_refreshes_of(xr_target_display_time());  // (the vsync the frame's views will be located from: xr_latch_views_id)
+    if (fabsf(r - rintf(r)) < 0.05f) return n == (int)rintf(r) ? 1 - (float)(n - 1) / n : 1;  // (120 Hz: 1/2, 1)
+    if (fabsf(r - 1.5f) < 0.05f) return n == 2 ? 1 / 3.0f : n == 1 ? 2 / 3.0f : 1;
+    return 1;  // (72, 80, 144 Hz: not worked out)
+}
+static void motion_begin(void) {
+    mo_t = 1;
+    if (!interp_motion() || !inbetween_logging()) return;
+    mo_st.frames++;
+    if (mo_serial != frame_serial || force_cut) { mo_st.cut++; return; }
+    mo_t = motion_frame_t();
+    mo_st.t[mo_t >= 1 ? 2 : mo_t >= 0.5f ? 1 : 0]++;
+    mo_seen_gen++, mo_n = 0;
+}
+
+static uint32_t mo_hash(uint64_t addr, uint32_t size, int stage) {
+    return (uint32_t)((addr ^ (uint64_t)size << 44 ^ (uint64_t)stage << 62) * 0x9E3779B97F4A7C15ull >> (64 - HBITS));
+}
+// (frame_end of frame N-1, its draws paired with N-2's) N-2's per-object addresses -> N-1's copy of the same object's
+static void motion_index(void) {
+    mo_pair_gen++;
+    for (uint32_t j = 0; j < cur->ndraws; j++) {
+        const DrawRec *d = &cur->draws[j];
+        if (d->pair < 0) continue;
+        const DrawRec *p = &prev->draws[d->pair];
+        for (uint32_t i = 0; i < d->ncb && i < p->ncb; i++) {
+            const CbRec *cc = &cur->cbs[d->first_cb + i], *pc = &prev->cbs[p->first_cb + i];
+            if (cc->stage > 1 || cc->slot < 2 || cc->stage != pc->stage || cc->slot != pc->slot || cc->size != pc->size) continue;
+            uint32_t h = mo_hash(pc->addr, pc->size, pc->stage);
+            int n = 0;
+            for (; n < 64; n++, h = (h + 1) & ((1 << HBITS) - 1)) {
+                MoPair *e = &mo_pair[h];
+                if (e->gen != mo_pair_gen) {
+                    *e = (MoPair){pc->addr, pc->size, mo_pair_gen, (int32_t)(d->first_cb + i), (int32_t)(p->first_cb + i), pc->stage};
+                    break;
+                }
+                if (e->addr == pc->addr && e->size == pc->size && e->stage == pc->stage) break;  // (the first pass to bind it)
+            }
+        }
+    }
+    mo_serial = frame_serial + 1;
+}
+
+// A uniform buffer of the frame being executed (cur's copy ci, bound from src): its bytes at mo_t, or src as it is
+static const void *motion_cb(uint32_t ci, const void *src) {
+    if (mo_t >= 1) return src;
+    CbRec *cc = &cur->cbs[ci];
+    if (cc->stage > 1 || cc->slot < 2 || cc->used < 4) return src;
+    uint64_t t0 = plat_now_ns();
+    uint32_t h = mo_hash(cc->addr, cc->size, cc->stage);
+    MoSeen *s = NULL;  // (an object's passes bind the same memory: one decision)
+    for (int n = 0; n < 64; n++, h = (h + 1) & ((1 << HBITS) - 1)) {
+        s = &mo_seen[h];
+        if (s->gen != mo_seen_gen) break;
+        if (s->addr == cc->addr && s->size == cc->size && s->stage == cc->stage) {
+            if (memcmp(cur->bytes + s->off, cur->bytes + cc->off, cc->used)) { s = NULL; break; }  // (rewritten since)
+            cc->mo = s->mo;
+            goto done;
+        }
+        s = NULL;
+    }
+    int64_t blend = -1;
+    const MoPair *e = NULL;
+    h = mo_hash(cc->addr, cc->size, cc->stage);
+    for (int n = 0; n < 64 && !e; n++, h = (h + 1) & ((1 << HBITS) - 1)) {
+        if (mo_pair[h].gen != mo_pair_gen) break;
+        if (mo_pair[h].addr == cc->addr && mo_pair[h].size == cc->size && mo_pair[h].stage == cc->stage) e = &mo_pair[h];
+    }
+    cc->mo = MO_ALONE;
+    if (e) {
+        const CbRec *pc = &prev->cbs[e->a];
+        const float *a = (const float *)(prev->bytes + pc->off), *b = (const float *)(cur->bytes + cc->off);
+        const float *a2 = (const float *)(prev2->bytes + prev2->cbs[e->a2].off);
+        uint32_t nf = cc->used / 4;
+        if (!memcmp(a, b, cc->used)) cc->mo = MO_STILL;
+        else {
+            cc->mo = MO_BLENDED;
+            float maxd = 0, cut = cut_threshold();  // (a jump: frame_end's rule)
+            bool far = false;
+            for (uint32_t q = 0; q < nf; q++) {
+                if (!blendable(a[q], b[q])) continue;
+                float d = fabsf(b[q] - a[q]);
+                if (d > maxd) maxd = d;
+                far |= d > cut + 0.05f * fmaxf(fabsf(a[q]), fabsf(b[q]));
+            }
+            if (far && (pc->maxd < 0 || maxd > 2.5f * pc->maxd + cut)) cc->mo = MO_JUMP;
+            // (addresses in it: the caller looks through the game's own bytes for memory it has to import)
+            for (uint32_t q = 0; q + 1 < cc->size / 4 && cc->mo == MO_BLENDED; q += 2) {
+                uint64_t v;
+                memcpy(&v, cur->bytes + cc->off + q * 4, 8);
+                if (v >= HEAP_BASE && v - HEAP_BASE < HEAP_MAX) cc->mo = MO_ALONE;
+            }
+        }
+        if (cc->mo == MO_BLENDED) {
+            while (mo_n + cc->size + 16 > mo_cap) mo_cap = mo_cap ? mo_cap * 2 : (4u << 20), mo_bytes = realloc(mo_bytes, mo_cap);
+            CbRec tmp = *cc;
+            tmp.snap = tmp.still = 0;
+            nplans = 0, plans_serial = ~0ull;  // (interp_prepare's plans: made again there)
+            blend_cb(&tmp, ci, a, b, a2, false, mo_t, (float *)(mo_bytes + mo_n));
+            blend = (int64_t)mo_n;
+            mo_n += (cc->size + 15) & ~15u;
+        }
+    }
+    if (!s) { mo_st.n[cc->mo]++; mo_st.ms += (plat_now_ns() - t0) / 1e6; return blend >= 0 ? mo_bytes + blend : src; }
+    *s = (MoSeen){cc->addr, cc->size, mo_seen_gen, (int64_t)cc->off, blend, cc->stage, cc->mo};
+done:
+    mo_st.n[cc->mo]++;
+    mo_st.ms += (plat_now_ns() - t0) / 1e6;
+    return s->blend >= 0 ? mo_bytes + s->blend : src;
+}
+
+static void motion_log(void) {
+    static int on = -1;
+    static uint64_t t_log;
+    if (on < 0) on = getenv("LARECOMP_XR_INBETWEEN_LOG") != NULL;
+    uint64_t now = plat_now_ns();
+    if (!on || now - t_log < 5000000000ull) return;
+    t_log = now;
+    double f = mo_st.frames ? (double)mo_st.frames : 1;
+    LOG("[motion] 5 s: %llu frames, their own images under half-way %llu, over %llu, as they are %llu, cuts %llu; buffers a frame: blended %.1f, still %.1f, "
+        "jumped %.1f, no partner %.1f (moved %.1f); %.2f ms a frame\n", (unsigned long long)mo_st.frames, (unsigned long long)mo_st.t[0],
+        (unsigned long long)mo_st.t[1], (unsigned long long)mo_st.t[2], (unsigned long long)mo_st.cut, mo_st.n[MO_BLENDED] / f, mo_st.n[MO_STILL] / f,
+        mo_st.n[MO_JUMP] / f, mo_st.n[MO_ALONE] / f, mo_st.missed / f, mo_st.ms / f);
+    memset(&mo_st, 0, sizeof mo_st);
+}
+
+bool interp_frame_end(bool log_next) {
+    bool blend = frame_end(log_next);
+    if (!interp_motion()) return blend;
+    if (blend) {
+        motion_index();
+        for (uint32_t i = 0; i < cur->ncbs; i++) {
+            CbRec *cc = &cur->cbs[i];
+            if (cc->mo == MO_ALONE && cc->prev_off >= 0 && !cc->snap) mo_st.missed++;
+            if (cc->slot < 2) cc->prev_off = -1;  // (a blended replay: the shared blocks as in the frame's own images)
+        }
+    }
+    motion_log();
+    return blend;
+}
+
+// The frame rotated out (interp_replay_last), replayed at t from now on: between the frame before it (0) and itself (1). False: as it is.
+// Its partner's bytes are prev2's; the frame two before it is in cur, reset but not written until the next frame's first list.
+bool interp_motion_replay(float t) {
+    rp_blend = false, rp_t = t;
+    if (t >= 1) return true;
+    if (!rp_last || !last_can_blend || frame_open || cur->ncbs) return false;
+    Frame *c = cur, *p = prev, *p2 = prev2;
+    cur = p, prev = p2, prev2 = c;
+    can_blend = true;
+    rp_blend = interp_prepare(t);
+    can_blend = false;
+    cur = c, prev = p, prev2 = p2;
+    return rp_blend;
+}
+
 uint32_t interp_handles(const uint64_t **out) { *out = rsrc()->handles; return rsrc()->nhandles; }
-void interp_replay_last(bool on) { rp_last = on; }
+void interp_replay_last(bool on) { rp_last = on, rp_blend = false; }
 // (the VR mode's in-betweens, inbetween.c's 5 s line) the replays' draws, those whose record was not found (they drew
 // with guest memory as it is), and uniform copies not found; taken: counted from zero again
 void interp_replay_counts_take(uint64_t *draws, uint64_t *misses, uint64_t *cb_misses) {
@@ -1432,7 +1651,9 @@ void interp_frame_rotate(void) {
     Frame *t = prev2; prev2 = prev; prev = cur; cur = t;
     prev_valid = prev->ndraws > 0 && !prev->overflow;
     frame_reset(cur);
-    for (uint32_t i = 0; i < prev->ncbs; i++) prev->cbs[i].prev_off = prev->cbs[i].blend = -1;
+    last_can_blend = can_blend, mo_last_t = mo_t;
+    if (!interp_motion() || !can_blend)  // (interp_motion_replay blends it after this)
+        for (uint32_t i = 0; i < prev->ncbs; i++) prev->cbs[i].prev_off = prev->cbs[i].blend = -1;
 }
 
 // ---- the game's timeline
