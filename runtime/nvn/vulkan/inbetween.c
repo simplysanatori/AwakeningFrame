@@ -35,7 +35,7 @@
 // replays against the same (the half second's median: a stall is not what an area costs; a half second is in one area,
 // begun again at a change). Whether the thread really is on time shows in the images: when the XR thread finds more than
 // half of a half second's in-betweens unfinished at their refresh, they do not fit either. With VR Dynamic Resolution
-// the game frame's GPU time counts as what it can bring it to (at least IB_LEAST_WIDTH pixels an eye, so nothing on the Steam Frame): it lowers
+// the game frame's GPU time counts as what it can bring it to (at least IB_LEAST_WIDTH pixels an eye): it lowers
 // the eyes to the in-betweens' share once they are made, and before that it aims at a budget they never fit in beside
 // it. Over in two half seconds in a row: stepped aside, and the area (the
 // level and the camera's zone box) noted; back there only once the estimate is under 85% (95% where dynamic resolution
@@ -47,6 +47,8 @@
 // stereo_eyes). A frame also gets none when its log is not whole (an overflow, a freed texture), the storage its draws
 // read changed, an object it used was freed, its render scale's allocation changed, or a Surroundings capture is under
 // way (scene.c).
+//   Where the GPU's clock is known (the Steam Frame) vr_fit.h has its say: level loads left out, times at the top clock,
+//   eyes no narrower than IB_LEAST_WIDTH_FIT while they are made, a frame a little over given longer before they step aside.
 //   LARECOMP_XR_INBETWEEN_TEST_MS=<ms>[,<from>,<to>] (a test) adds ms to the game frame's measured GPU time and each
 //   in-between's (from game frame `from` to `to`, present counts; else always): to see it step aside and come back
 //   LARECOMP_XR_INBETWEEN_LOG=1: a [inbetween] line every 5 s with the counts and the times
@@ -61,6 +63,8 @@
 #include "../cam_override.h"
 #include "../gpu_clock.h"
 #include "../interp.h"
+#include "../output_scale.h"
+#include "../vr_fit.h"
 #include "stereo.h"
 #include "vk.h"
 #ifdef LARECOMP_HAVE_XR
@@ -73,6 +77,7 @@ void inbetween_frame_scale(float sx, float sy, float ax, float ay);
 void inbetween_after_submit(void);
 void inbetween_set(int on);
 double inbetween_dynres_ms(double ms);
+bool inbetween_width_in(VrWidthIn *in);
 
 #ifndef LARECOMP_HAVE_XR
 bool inbetween_logging(void) { return false; }
@@ -81,6 +86,7 @@ void inbetween_frame_scale(float sx, float sy, float ax, float ay) { (void)sx, (
 void inbetween_after_submit(void) {}
 void inbetween_set(int on) { (void)on; }
 double inbetween_dynres_ms(double ms) { return ms; }
+bool inbetween_width_in(VrWidthIn *in) { (void)in; return false; }
 #else
 void stereo_replay_views(const XrEyeView ev[2], uint64_t id);
 void stereo_replay_views_off(void);
@@ -94,7 +100,9 @@ uint64_t renderer_present_count(void);
 bool vk_gpu_split_ns(uint64_t out[4]);
 double output_scale_vr_least(double G, double least);
 double output_scale_vr_width(void);
-#define IB_LEAST_WIDTH 1728  // (pixels: the eye width dynamic resolution may be counted on to go down to, to fit them; the Steam Frame's full one)
+double output_scale_vr_floor(double least);
+#define IB_LEAST_WIDTH 1728  // (pixels: the eye width dynamic resolution may be counted on to go down to, to fit them; more than the Steam Frame's eyes have)
+#define IB_LEAST_WIDTH_FIT 1400  // (the same where the GPU's clock is known, vr_fit.h: the Steam Frame, 1680 at full size; dynamic resolution keeps to it while they are made)
 
 static struct {
     bool init;
@@ -155,6 +163,9 @@ static struct {
     int over, under;           // windows in a row over the budget / under 85% of it
     double ratio_gpu, ratio_cpu;  // one in-between's time over the game frame's (measured, averaged over windows; 1 until then)
     unsigned area_frames;      // game frames since the area began
+    VrSettle settle;           // (vr_fit.h) level loads
+    bool settled, new_level;   // this level's frames count / it began since dynamic resolution last asked
+    uint64_t level;            // the last one on screen
     uint64_t area, aside_until, back_at, hold_ns;
     uint64_t steps;            // changes so far
     float sx, sy, ax, ay;      // the render scale the frame was drawn at (inbetween_frame_scale)
@@ -178,6 +189,21 @@ static uint64_t area_now(void) {
     if (cam_override_zone(lo, hi))
         for (int i = 0; i < 3; i++) h = (h ^ (uint64_t)(int64_t)lroundf(lo[i]) ^ (uint64_t)(int64_t)lroundf(hi[i]) << 20) * 1099511628211ull;
     return h | 1;
+}
+// The level on screen (vr_settled), 0 while there is none
+static uint64_t level_now(void) {
+    extern const char *game_level_name(void);
+    extern int game_in_play(void);      // (hle/warp.c)
+    extern bool world_on_screen(void);  // (hle/mirror.c)
+    if (!game_in_play() || !world_on_screen()) return 0;
+    uint64_t h = 1469598103934665603ull;
+    for (const char *c = game_level_name(); *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
+    return h | 1;
+}
+static bool fit_on(void) {  // (vr_fit.h decides)
+    static int on = -1;
+    if (on < 0) on = !getenv("LARECOMP_VR_FIT") || atoi(getenv("LARECOMP_VR_FIT")) != 0;
+    return on && gpu_clock_mhz() > 0;
 }
 static int area_no_fit(uint64_t a) {  // (its index + 1; 0: not noted)
     for (int i = 0; i < g_no_fit_n && i < AREAS; i++) if (g_no_fit[i] == a) return i + 1;
@@ -213,16 +239,17 @@ static void rule(void) {
     uint64_t gpu = vk_gpu_split_ns(sp) ? sp[0] + sp[1] : 0;
     S.frames++;
     gpu_clock_frame();
-    double clk_game = S.have_prev && gpu >= S.prev_gpu ? (gpu - S.prev_gpu) / 1e6 : 0;
+    bool fit = fit_on();
+    double clk_game = S.have_prev && gpu >= S.prev_gpu ? (gpu - S.prev_gpu) / 1e6 : 0, top = fit ? gpu_clock_scale() : 1;
     if (S.have_prev && gpu >= S.prev_gpu && cpu >= S.cpu_mark && now - S.prev_ns < 200000000ull) {
-        double g = (gpu - S.prev_gpu) / 1e6, c = (cpu - S.cpu_mark) / 1e6;
+        double g = (gpu - S.prev_gpu) / 1e6 * top, c = (cpu - S.cpu_mark) / 1e6;
         if (cfg.test_ms && (long)S.frames >= cfg.test_from && (cfg.test_to < 0 || (long)S.frames < cfg.test_to))
             g += cfg.test_ms, S.w_test += cfg.test_ms;
         S.w_gpu += g, S.w_cpu[S.wn++] = c;
     }
     S.prev_gpu = gpu, S.have_prev = true;
     double ib_done = interp_replay_gpu_take();  // (finished since the last frame: the in-betweens of a frame or two before)
-    S.w_ib_gpu += ib_done;
+    S.w_ib_gpu += ib_done * top;
     uint64_t area = area_now(), fell_now = xr_ib_fell();
     S.area_frames = area == S.area ? S.area_frames + 1 : 0;
     gpu_clock_note(output_scale_vr_width(), clk_game, ib_done, fell_now, S.area_frames);
@@ -230,6 +257,16 @@ static void rule(void) {
         S.area = area;
         S.wn = S.wib = S.wimg = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
         return;
+    }
+    if (fit) {
+        uint64_t level = level_now();
+        S.new_level |= level && level != S.level;
+        if (level) S.level = level;
+        S.settled = vr_settled(&S.settle, now / 1e9, level);
+        if (!S.settled && atomic_load(&g_want) > 0) {  // (a load, or the first frames after it: they say nothing about the level)
+            S.wn = S.wib = S.wimg = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
+            return;
+        }
     }
     if (S.wn < WIN) return;
     double n = S.wn, gpu_f = S.w_gpu / n, cpu_f = median(S.w_cpu, S.wn);
@@ -250,8 +287,9 @@ static void rule(void) {
     } else ib_gpu = S.ratio_gpu * gpu_f, ib_cpu = S.ratio_cpu * cpu_f;
     // (dynamic resolution brings a frame over an image's share down to it, or as far as it may)
     double img = 0.92 * image_ms(refr, per, mode), gpu_at = gpu_f > img ? fmin(gpu_f, fmax(img, output_scale_vr_least(gpu_f, IB_LEAST_WIDTH))) : gpu_f;
+    if (fit) gpu_at = vr_ib_frame_ms(gpu_f, output_scale_vr_width(), img, output_scale_vr_floor(IB_LEAST_WIDTH_FIT));
     double need_gpu = gpu_at + nib * ib_gpu * (gpu_f > 0 ? gpu_at / gpu_f : 1) + refr * cfg.reserve_ms;
-    double back = gpu_at < gpu_f ? 0.95 : 0.85;
+    double back = gpu_at < gpu_f || (fit && output_scale_vr_floor(0) > 0) ? 0.95 : 0.85;
     // (the render thread: the frame, then each in-between after its refresh's wait, all before the next frame's lists;
     // mode 2: the first one may follow the frame directly)
     double need_cpu = fmax(cpu_f, (most - 1) * per) + (mode == 2 ? 2 : 1) * ib_cpu, budget_cpu = most * per;
@@ -268,8 +306,8 @@ static void rule(void) {
         if (S.engaged) note_change(false, "turned off", gpu_f, nib * ib_gpu, cpu_f, ib_cpu, budget, refr);
         S.over = S.under = 0;
     } else if (S.engaged) {
-        S.over = fits ? 0 : S.over + 1;
-        if (S.over >= 2) {
+        S.over = fits ? 0 : fit && need_cpu <= budget_cpu && !unfinished ? vr_ib_over(S.over, need_gpu / budget) : S.over + (fit ? VR_IB_OVER / 2 : 1);
+        if (S.over >= (fit ? VR_IB_OVER : 2)) {
             uint64_t hold = S.back_at && now - S.back_at < 10000000000ull ? S.hold_ns * 2 : 3000000000ull;
             S.hold_ns = hold > 60000000000ull ? 60000000000ull : hold;
             S.aside_until = now + S.hold_ns;
@@ -334,6 +372,14 @@ double inbetween_dynres_ms(double ms) {
     if (!S.engaged || S.per <= 0) return ms;
     double img = image_ms(S.refr, S.per, S.mode);
     return img < ms ? img : ms;
+}
+
+// (device.c) what else dynamic resolution goes by where the GPU's clock is known (vr_fit.h); false: not here
+bool inbetween_width_in(VrWidthIn *in) {
+    if (!fit_on()) return false;
+    *in = (VrWidthIn){.counts = S.settled, .new_level = S.new_level, .least = S.engaged ? IB_LEAST_WIDTH_FIT : 0};
+    S.new_level = false;
+    return true;
 }
 
 void inbetween_frame_scale(float sx, float sy, float ax, float ay) {

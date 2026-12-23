@@ -24,6 +24,7 @@
 #include "../settings.h"
 #include "output_scale.h"
 #include "pace.h"
+#include "vr_fit.h"
 
 #define MAX_TEX 16384.0
 
@@ -1261,6 +1262,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
 // 33.3 ms at 30 fps / 90 Hz: fill it). Decisions every half second on the median frame in it (spikes left out):
 //   down  2 of the last 3 halves over budget: straight to where the median is predicted to fit with 8% room
 //   up    one step, when it is predicted under 85% of the budget for 4 halves in a row and 3 s after the last change
+// (Where the GPU's clock is known, the Steam Frame, vr_fit.h decides instead: level loads left out, up in one go.)
 // The prediction counts half of G as fixed, half as area (Mabe, 1728 -> 1400: 21.9 -> 18.0 ms). The gap between the
 // two thresholds is the hysteresis: no back-and-forth step every second (shimmer).
 #define VRD_STEP 32
@@ -1273,7 +1275,7 @@ bool vr_headroom(void) {
 }
 static double vrd_pred(double G, double from, double to) { double r = to / from; return G * (0.5 + 0.5 * r * r); }
 static int vrd_on = -1, vrd_set = -1;
-static double vrd_p, vrd_min;  // (output_scale_vr_factor's: the eye width now, the least it may take)
+static double vrd_p, vrd_min, vrd_max;  // (output_scale_vr_factor's: the eye width now, the least and the most it may take)
 // (inbetween.c) a frame that takes G ms of GPU at the size the eyes are drawn at now: its time at the smallest size
 // dynamic resolution may take it to, not under `least` pixels wide. G itself when it is off or there already.
 double output_scale_vr_least(double G, double least) {
@@ -1281,9 +1283,11 @@ double output_scale_vr_least(double G, double least) {
     return vrd_on > 0 && vrd_p > lo ? vrd_pred(G, vrd_p, lo) : G;
 }
 double output_scale_vr_width(void) { return vrd_p; }  // (pixels, the eyes' now; 0 before the first frame)
+// (inbetween.c) the narrowest dynamic resolution may make the eyes when it is asked for at least that many pixels; 0: it is off
+double output_scale_vr_floor(double least) { return vrd_on > 0 ? fmin(vrd_max, fmax(vrd_min, least)) : 0; }
 // (runtime/vr_settings.c, the VR tab's Dynamic Resolution row) on / off while the game runs; on starts at full size
 void diet_set_dynres(int on) { __atomic_store_n(&vrd_set, on != 0, __ATOMIC_RELAXED); }
-double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsigned eye_w) {
+double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsigned eye_w, const VrWidthIn *in) {
     static int inited;
     static double pmin, pmax, p, t0, last_change, win[64];
     static int nwin, up_votes;
@@ -1305,7 +1309,7 @@ double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsi
         p = pmax, t0 = last_change = now;
         if (vrd_on) LOG("[vrdyn] eye resolution %.0f-%.0f of %u (LARECOMP_VR_DYNRES)\n", pmin, pmax, eye_w);
     }
-    vrd_p = p, vrd_min = pmin;
+    vrd_p = p, vrd_min = pmin, vrd_max = pmax;
     if (!vrd_on || !eye_w) return 1.0;
     {   // LARECOMP_VR_DYNRES_STEP=<s>[,px,px...] (a test, off by default): the eye size on a schedule instead of by GPU
         // time - each size of the cycle (default: the floor, then the top) held s seconds - so a GPU fast enough never to
@@ -1327,6 +1331,26 @@ double output_scale_vr_factor(double now, double game_ms, double budget_ms, unsi
             if (np != p) LOG("[vrdyn] %.0f -> %.0f px (schedule)\n", p, np), p = np;
             return p / eye_w;
         }
+    }
+    if (in) {  // (the Steam Frame: vr_fit.h)
+        static VrWidth w;
+        double lo = output_scale_vr_floor(in->least);
+        if (in->new_level) vr_width_level(&w);
+        if (!in->counts) nwin = 0, t0 = now;
+        else if (game_ms > 0 && nwin < 64) win[nwin++] = game_ms;
+        if (now - t0 >= 0.5) {
+            t0 = now;
+            if (nwin >= 4) {
+                double G = vr_window_ms(win, nwin), np = vr_width_next(&w, now, G, budget_ms, p, lo, pmax);
+                if (np != p) {
+                    LOG("[vrdyn] %.0f -> %.0f px (game GPU %.1f ms per frame at %.0f, budget %.1f, at least %.0f px)\n", p, np, G, p, budget_ms, lo);
+                    p = np, last_change = now;
+                }
+            }
+            nwin = 0;
+        }
+        vrd_p = p;
+        return p / eye_w;
     }
     if (game_ms > 0 && nwin < 64) win[nwin++] = game_ms;
     if (now - t0 >= 0.5) {

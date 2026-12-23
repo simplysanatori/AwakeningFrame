@@ -139,7 +139,8 @@ VR mode draws the real game into both eye swapchains in one pass, with a camera 
   the same targets and scales that part up to the whole eye image. It
   decides every half second from the game's GPU time per frame: down quickly
   when frames go over, up one step at a time when there has been room for a
-  while. The HUD's box follows the same factor.
+  while. On the Steam Frame it goes up in one go and leaves level loads out
+  ([STEREO](af/STEREO.md)). The HUD's box follows the same factor.
 - **The VR passes.** VR mode leaves out the tilt-shift depth-of-field chain
   when it would not change the image, merges consecutive draws on the same
   attachments into one render pass (the HUD's draws become one pass), and

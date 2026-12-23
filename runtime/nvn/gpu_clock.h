@@ -7,7 +7,10 @@
 void gpu_clock_frame(void);
 double gpu_clock_mhz(void);      // at the last read; 0: not known
 double gpu_clock_max_mhz(void);  // the most it may run at now (less than the hardware's while the system holds it for heat); 0: not known
-// (a game frame's GPU time as the rule in inbetween.c counts it, its in-betweens' finished since the last, ms; eye_w: the
+// A GPU time measured now, times this: about what it is at the top clock, which the GPU goes to under load. 1 where the
+// clock isn't known, and with LARECOMP_GPU_CLOCK=0
+double gpu_clock_scale(void);
+// (a game frame's GPU time as measured, before gpu_clock_scale, as the rule in inbetween.c counts it, its in-betweens' finished since the last, ms; eye_w: the
 // width the eyes are drawn at; fell: xr_ib_fell, the in-betweens not finished for their refresh so far; area_frames: game
 // frames since the area began) the [gpuclk] line: every 5 s, or every LARECOMP_GPU_CLOCK_LOG=<n> game frames. None
 // where the clock isn't known, unless the variable is set

@@ -1,5 +1,6 @@
 // The GPU's clock and the [gpuclk] line (gpu_clock.h)
 #include "gpu_clock.h"
+#include "vr_fit.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -74,22 +75,28 @@ void gpu_clock_frame(void) {
     if (!looked) looked = true, find();
     if (fd_cur < 0) return;
     uint64_t t0 = plat_now_ns();
-    g_mhz = read_mhz(fd_cur);
-    if (t0 - t_max > 500000000ull) t_max = t0, g_max = read_mhz(fd_max);
+    double c = read_mhz(fd_cur), m = t0 - t_max > 500000000ull ? read_mhz(fd_max) : 0;
+    if (c > 0) g_mhz = c;  // (a read that fails: the last one's)
+    if (m > 0) g_max = m, t_max = t0;
     g_cost_ns += plat_now_ns() - t0, g_reads++;
 }
 #else
 void gpu_clock_frame(void) {}
 #endif
 
-double gpu_clock_mhz(void) { return g_max > 0 ? g_mhz : 0; }
-double gpu_clock_max_mhz(void) { return g_mhz > 0 ? g_max : 0; }
+double gpu_clock_mhz(void) { return g_mhz; }
+double gpu_clock_max_mhz(void) { return g_max; }
+double gpu_clock_scale(void) {
+    static int on = -1;
+    if (on < 0) on = !getenv("LARECOMP_GPU_CLOCK") || atoi(getenv("LARECOMP_GPU_CLOCK")) != 0;
+    return on ? vr_clock_scale(gpu_clock_mhz(), gpu_clock_max_mhz()) : 1;
+}
 
 void gpu_clock_note(double eye_w, double game_ms, double ib_ms, uint64_t fell, unsigned area_frames) {
     static int every = -1;
     static int n, n_max;
     static uint64_t t0, fell0;
-    static double lo, hi, sum, game, ib;
+    static double lo, hi, sum, game, ib, top;
     if (every < 0) {
         const char *e = getenv("LARECOMP_GPU_CLOCK_LOG");
         every = e && atoi(e) > 0 ? atoi(e) : 0;
@@ -97,13 +104,13 @@ void gpu_clock_note(double eye_w, double game_ms, double ib_ms, uint64_t fell, u
     if (!every && !(gpu_clock_mhz() > 0)) return;
     double c = gpu_clock_mhz();
     uint64_t now = plat_now_ns();
-    if (!n) lo = hi = c, sum = game = ib = 0, n_max = 0;
+    if (!n) lo = hi = c, sum = game = ib = top = 0, n_max = 0;
     if (!t0) t0 = now;
-    lo = c < lo ? c : lo, hi = c > hi ? c : hi, sum += c, game += game_ms, ib += ib_ms, n++;
+    lo = c < lo ? c : lo, hi = c > hi ? c : hi, sum += c, game += game_ms, ib += ib_ms, top += (game_ms + ib_ms) * gpu_clock_scale(), n++;
     n_max += c >= g_max;
     if (every ? n < every : now - t0 < 5000000000ull) return;
-    LOG("[gpuclk] %.0f MHz (%.0f to %.0f, at most %.0f: %d of %d frames there); eyes %.0f px, game frame GPU %.2f ms, its in-betweens %.2f ms; "
+    LOG("[gpuclk] %.0f MHz (%.0f to %.0f, at most %.0f: %d of %d frames there); eyes %.0f px, game frame GPU %.2f + in-betweens %.2f ms, at the top clock %.2f; "
         "%llu not finished for their refresh; %u frames in this area; %.1f fps; a read %.1f us\n", sum / n, lo, hi, g_max, n_max, n, eye_w,
-        game / n, ib / n, (unsigned long long)(fell - fell0), area_frames, n / ((now - t0) / 1e9), g_reads ? g_cost_ns / 1e3 / g_reads : 0.0);
+        game / n, ib / n, top / n, (unsigned long long)(fell - fell0), area_frames, n / ((now - t0) / 1e9), g_reads ? g_cost_ns / 1e3 / g_reads : 0.0);
     n = 0, t0 = now, fell0 = fell, g_cost_ns = g_reads = 0;
 }

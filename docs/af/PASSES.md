@@ -224,7 +224,7 @@ scale = factor times it; `output_scale.c output_scale_vr_factor`). Width `LARECO
 Decisions every half second on the median frame; down when 2 of the last 3 were over (straight to the predicted fit
 with 8% room), up one step when it is predicted under 85% for 2 s and 3 s after the last change. The HUD's box is drawn
 at the same factor. The VR tab's Dynamic Resolution row sets `LARECOMP_VR_DYNRES=1` and switches it live through
-`diet_set_dynres()` (on starts at full size).
+`diet_set_dynres()` (on starts at full size). On the Steam Frame the steps are others: STEREO.md "On the Steam Frame".
 
 | spot | Hz | GPU fixed 1728 | GPU dynamic | eye width chosen | fps |
 |---|---|---|---|---|---|

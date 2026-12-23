@@ -405,15 +405,15 @@ Executions of the eye passes per game frame at 120 Hz: `1` two (the set and one 
 two). On is `1`: on the desktop at the house (xrmock, the owner's recorded head track, the double image measured from
 the pixels of consecutive refreshes, `tools/xrmock/reproj-report.py`) the double image is 0.74 deg rms off, 0.29 with
 `1` and 0.25 with `2`; on a steady 30 deg/s turn 0.25, 0.042 and 0.032. `2` takes off a further seventh for half as
-much again GPU and render-thread time, which the Steam Frame has nowhere (by estimate not even at the house at 1728).
+much again GPU and render-thread time, which the Steam Frame has nowhere (by estimate not even at the house at 1728 px).
 
 Where they are made: only where they fit. Every half second these are checked:
 
 - the GPU: the game frame's time, the in-betweens' (measured while made; else the game frame's times their ratio to it,
   averaged over the half seconds measured) and the compositor's (`LARECOMP_XR_INBETWEEN_RESERVE_MS` a refresh, 1.5)
   against the frame's refreshes. With Dynamic Resolution on, the game frame counts as what it can be brought down to
-  with eyes at least 1728 pixels wide (`output_scale_vr_least`): on a PC headset's 3036 there is room, on the Steam
-  Frame's 1728 there is none and nothing changes;
+  with eyes at least 1728 pixels wide (`output_scale_vr_least`), or 1400 on the Steam Frame, whose eyes are 1680 at full
+  size ("On the Steam Frame" below);
 - the render thread: its own CPU time for the frame, the wait for the refresh and the replays, against the longest
   frame's refreshes. Up to 0.3.0 this was the time from the views' latch to the set's submission, waits included, and
   that put them aside in the Field once on a PC (0.2.0, RTX 3080: 12.2 ms by that count; about 5 ms of work in Mabe
@@ -447,6 +447,31 @@ lead also counts each in-between's (xr_loop.c `lead_note`): its views are locate
 is after the set's first, so it needs the set's lead; from the sets' alone (Black Frame Insertion takes the waits for a
 held set off theirs) the lead came down a refresh where the frame is light and no in-between was finished for its
 refresh.
+
+### On the Steam Frame: the clock, level loads, the least width
+
+Where the GPU's clock can be read (`runtime/nvn/gpu_clock.c`: Linux devfreq, `/sys/class/devfreq/*gpu*`, once a game frame,
+no root needed) the rule and dynamic resolution go by `runtime/nvn/vr_fit.h` (`tools/test_vr_fit.c`). Without it, on a PC,
+macOS and Android, both decide as above and as in PASSES.md. `LARECOMP_VR_FIT=0` turns it off on the Frame too.
+
+- **Level loads don't count.** The frames without the world and the level's first half second are left out of both. They
+  used to raise the eyes a step (light frames) and then drop them a big one (the first second is heavy).
+- **A half second's time** is the median of the averages of neighbouring frames. With an in-between for every second frame
+  (90 Hz, the game at 60) the frames are read as 2 and 16 ms in turn, and the plain median took one or the other.
+- **The width.** 70% of a frame counts as fixed, 30% as area. Mabe Village takes 8.5, 9.2, 9.4 and 10.7 ms at 1152, 1344, 1376
+  and 1680 px (0.3.0, simulated headset, steady frames, no in-betweens): less than half the pixels saves a fifth. Down when 2 of
+  the last 3 half seconds were over the budget, to 92% of it; up to the same place in one go after a second with room for two
+  steps or more (it was 32 px every 3 s). Where going up was too much within 5 s it waits 10 s, then 20, 40, 60, until the next level.
+- **The least width** while in-betweens are made is 1400 px: the rule counts on it and dynamic resolution keeps to it.
+  Stepped aside it is `LARECOMP_VR_DYNRES_MIN` (1152) again.
+- **Stepping aside** takes a second when the estimate is over the time by more than a twentieth, two when by less.
+- **The clock** follows the load. GPU times are taken to the most it may run at now (time x clock / top). In Mabe that changes
+  nothing by the old logs: the same 9.1 ms at 1152 px with the GPU busy 72% and 100% of the time. In the house it does: 8.6 ms
+  at 1680 px with the GPU busy a quarter of the time, 5.6 at 1504 px with a third. `LARECOMP_GPU_CLOCK=0`: the times as measured. Not checked against the clock itself on the Frame yet.
+
+The `[gpuclk]` line (every 5 s, or every `LARECOMP_GPU_CLOCK_LOG=<n>` game frames) has the clock's average, least and most, the most it may run
+at and the frames spent there, the eyes' width, the game frame's and its in-betweens' GPU time as measured and at the top
+clock, the in-betweens not finished for their refresh, and what a read of the clock took.
 
 ## Black Frame Insertion (`LARECOMP_XR_BFI`, off by default)
 
@@ -535,6 +560,8 @@ refreshes) and the phase moves.
 | `LARECOMP_VR_DIET=0\|dof,merge,smaa` | the VR pass diet (default all; docs/af/PASSES.md) |
 | `LARECOMP_VR_DYNRES=1`, `_MIN` / `_MAX` / `_MS` | dynamic eye resolution (off by default; docs/af/PASSES.md) |
 | `LARECOMP_VR_HEADROOM=0` | the dynamic resolution budget and floor from before the frame end fix (14.5 ms, 1536 px; above) |
+| `LARECOMP_VR_FIT=0`, `LARECOMP_GPU_CLOCK=0` | the Steam Frame's fit: off, as elsewhere; its GPU times as measured, not taken to the top clock (above) |
+| `LARECOMP_GPU_CLOCK_LOG=<n>`, `LARECOMP_GPU_CLOCK_DIR=<dir>` | the `[gpuclk]` line every n game frames; a test's folder in place of `/sys/class/devfreq` |
 | `LARECOMP_XR_INFLIGHT=<n>` | cap the submissions on the GPU behind the newest (off; above) |
 | `LARECOMP_XR_REPROJ=off\|fresh\|rot\|pos\|follow` | the refreshes that show a set again: as rendered (default), a fresh pose on the same images (a test), or drawn again for their own pose (above; the VR tab's Reprojection row) |
 | `LARECOMP_XR_REPROJ_SKIP=<px>`, `_ITER=<n>`, `_LOG=1` | no images below that much motion (0.25 px); the depth search's reads (3, at most 8); the `[reproj]` line (above) |
