@@ -50,7 +50,14 @@ falls back to it for the lists it can't do in one run.
 - **Copies from a twin:** when eye 0 copies a twinned texture into a shared one, the destination is twinned from then
   on (`vk_stereo_twin_add`). Its twin starts as a copy of eye 0's image, and eye 1 runs the copy into it.
 - **Render scale:** scalable targets are allocated at the eye size. The scale is anisotropic (0.9 x 1.6 for 1728²).
-  The game draws its UI in the centred 16:9 box, and that box is cropped to fill the HUD image.
+- **UI size:** the window image, the textures the game presents and the HUD clone are 1920x1080, the HUD image's size,
+  whatever size the eyes have or are drawn at (`textures.c tex_ui`, `device.c vr_ui_scale`). The present copies them
+  1:1. They are never twinned and no foveation map goes into their passes. Pictures with the eyes' shape drawn over the
+  whole window (a scene copy, the pause screen's backdrop, fades) are stretched so that the panel shows their centre
+  16:9 part. The scene's depth has the eyes' size, so a UI pass over it gets a cleared depth of its own
+  (`vk_ui_depth_view`). `LARECOMP_VR_UI_SCALE=<f>`: another size, 1.5 is 2880x1620. `LARECOMP_VR_UI_SCALE=0`: these
+  images have the eyes' size and scale too, the UI is a 16:9 box in their middle and the present crops it: 1152x648 with
+  the eyes at 1152 px, 1728x972 at 1728.
 - **Pose:** one `xrLocateViews` per game frame, at the frame's first camera draw (`xr_latch_views_id`). Each eye
   output keeps the latch it was rendered with (`stereo_note_composite`). When the outputs are drawn into a set's eye
   images, the set's projection layer gets those latches' poses (`stereo_set_views` -> `xr_set_views`), so a set that
@@ -73,7 +80,7 @@ falls back to it for the lists it can't do in one run.
 ## Foveation (eye-tracked; `runtime/nvn/vulkan/foveation.c`)
 
 `LARECOMP_VR_FOVEATION=off|low|medium|high` (the code's default is medium in VR; the VR tab always sets it, default High; flat mode is unchanged). Foveation is eye-tracked
-only. Each eye pass whose attachments are all twinned and scalable, and at least `LARECOMP_VR_FOVEATION_MIN` (0.75) of
+only. The images the game presents (the UI's) never get a map. Each eye pass whose attachments are all twinned and scalable, and at least `LARECOMP_VR_FOVEATION_MIN` (0.75) of
 the eye size, gets a per-eye shading-rate attachment (VK_KHR_fragment_shading_rate, 8 px texels). Away from the focus,
 pixels are shaded at a coarser rate (2x1 up to 4x4). Rasterisation, depth and geometry edges stay at full resolution,
 and it works in both of Turnip's modes (sysmem and GMEM).
@@ -196,7 +203,8 @@ One run of a list draws both eyes (VK_KHR_multiview, `viewMask` 3) instead of ru
   - If every attachment is layered, the pass is multiview: 2D_ARRAY views, and the view mask goes into the pipeline
     keys and the clear pipeline.
   - If the only shared attachments are presented images (the HUD clone, the window image over the scene's twinned
-    depth), eye 0's view is drawn alone. Eye 1's draws into those images are never shown.
+    depth), eye 0's view is drawn alone. Eye 1's draws into those images are never shown. (With the UI at its own size
+    the depth is the UI's own; above.)
   - Any other mix of layered and shared attachments makes eye 1 run the list again, as in v1. That run skips the
     multiview passes and the copies and clears into layered images. These lists are counted in the `[mv] 5 s` line.
   - A list with no such pass is done in one run, and its fences are signalled after it.
@@ -685,6 +693,7 @@ refreshes) and the phase moves.
 | `LARECOMP_XR_PREDICT=measured\|vsync` | the display time the eye poses are located for |
 | `LARECOMP_VR_DIET=0\|dof,merge,smaa` | the VR pass diet (default all; docs/af/PASSES.md) |
 | `LARECOMP_VR_DYNRES=1`, `_MIN` / `_MAX` / `_MS` | dynamic eye resolution (off by default; docs/af/PASSES.md) |
+| `LARECOMP_VR_UI_SCALE=<f>` | the game's UI at f times 1920x1080 (default 1, whatever the eyes' size); 0: at the eyes' scale (above) |
 | `LARECOMP_VR_HEADROOM=0` | the dynamic resolution budget and floor from before the frame end fix (14.5 ms, 1536 px; above) |
 | `LARECOMP_VR_FIT=0`, `LARECOMP_GPU_CLOCK=0` | the Steam Frame's fit: off, as elsewhere; its GPU times as measured, not taken to the top clock (above) |
 | `LARECOMP_GPU_CLOCK_LOG=<n>`, `LARECOMP_GPU_CLOCK_DIR=<dir>` | the `[gpuclk]` line every n game frames; a test's folder in place of `/sys/class/devfreq` |

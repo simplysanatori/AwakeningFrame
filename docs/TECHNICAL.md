@@ -87,7 +87,7 @@ VR mode draws the real game into both eye swapchains in one pass, with a camera 
   the second eye still reads its data.
 - **HUD.** The window image has no alpha, so after the scene's composite the game's UI draws go into a separate
   RGBA16F image cleared to transparent, with blended draws accumulating coverage. That image goes to the quad layer
-  with source alpha.
+  with source alpha. It is 1920x1080, the size of the quad's image, at every eye resolution.
 - **Pose.** The head is located once per game frame, at the frame's first camera draw, for the time that frame is
   expected on the display (the measured time from that point to its first refresh). Each eye output keeps the pose it
   was rendered with, and the projection layer is submitted with those poses, so a refresh that repeats an older frame

@@ -222,8 +222,8 @@ scale = factor times it; `output_scale.c output_scale_vr_factor`). Width `LARECO
 `LARECOMP_VR_DYNRES_MAX` (the eye width) in 32-pixel steps. Budget: the game's GPU time per game frame, 10 ms at
 120 Hz (60 fps; `LARECOMP_VR_DYNRES_MS`; 14.5 with `LARECOMP_VR_HEADROOM=0`, and STEREO.md "Frame end" says why it sits well under the 16.7 ms frame) and 29 ms at 90 Hz (30 fps: fill it, so the eyes stay at full size).
 Decisions every half second on the median frame; down when 2 of the last 3 were over (straight to the predicted fit
-with 8% room), up one step when it is predicted under 85% for 2 s and 3 s after the last change. The HUD's box is drawn
-at the same factor. The VR tab's Dynamic Resolution row sets `LARECOMP_VR_DYNRES=1` and switches it live through
+with 8% room), up one step when it is predicted under 85% for 2 s and 3 s after the last change. The game's
+UI keeps its own size (1920x1080; STEREO.md "UI size"). The VR tab's Dynamic Resolution row sets `LARECOMP_VR_DYNRES=1` and switches it live through
 `diet_set_dynres()` (on starts at full size). On the Steam Frame the steps are others: STEREO.md "On the Steam Frame".
 
 | spot | Hz | GPU fixed 1728 | GPU dynamic | eye width chosen | fps |
