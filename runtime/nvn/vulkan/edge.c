@@ -53,6 +53,8 @@ static struct {
     int aa;                    // fade: the outlines blended (LARECOMP_VR_EDGE_AA): 0 no, 1 where the fade darkens or the void is, 2 all, -1 by the GPU
     bool border;               // fade, overworld: round off at the world's own end too (LARECOMP_VR_EDGE_BORDER=0: not)
     float still;               // fade: a still's own frame fades over this share of the eye (LARECOMP_VR_EDGE_STILL; 0: not)
+    float low;                 // the block-centre images only where they are read: 1; LARECOMP_VR_EDGE_LOW=all: whole, 0;
+                               // =mark, a test: what is left out in pink, -1 (nothing pink may show in the eyes)
     bool round;                // fade: each pixel's ray from its output row (default; LARECOMP_VR_EDGE_ROUND=0: not; see fade_k)
 } cfg;
 
@@ -122,6 +124,7 @@ static void cfg_init(void) {
     cfg.round = !(e = getenv("LARECOMP_VR_EDGE_ROUND")) || atoi(e) != 0;
     cfg.border = !(e = getenv("LARECOMP_VR_EDGE_BORDER")) || atoi(e) != 0;
     cfg.still = (e = getenv("LARECOMP_VR_EDGE_STILL")) && atof(e) >= 0 ? fminf((float)atof(e), 0.5f) : FADE_STILL;
+    cfg.low = !(e = getenv("LARECOMP_VR_EDGE_LOW")) ? 1.0f : !strcmp(e, "all") ? 0.0f : !strcmp(e, "mark") ? -1.0f : 1.0f;
     cfg.aa_ab = (e = getenv("LARECOMP_VR_EDGE_AA")) && !strcmp(e, "ab");
     cfg.aa = !e || cfg.aa_ab ? -1 : !strcmp(e, "all") ? 2 : atoi(e) < 0 ? 0 : atoi(e) > 2 ? 2 : atoi(e);
     g_depth_quarter = (e = getenv("LARECOMP_VR_EDGE_DEPTH")) && !strcmp(e, "quarter");
@@ -527,6 +530,13 @@ static const char *low_fs =
     "void main() {\n"
     "  vec2 b = vec2(float(1 << int(u.fw.y)), float(1 << int(u.fw.z)));\n"
     "  float k;\n"
+    // (a block well inside the ring within this one is never read: dk.w that ring's radius, less what the bilinear reads
+    // reach out and the 8 px texels the rates are given in; negative, a test: those blocks in pink)
+    "  if (u.dk.w != 0.0) {\n"
+    "    vec2 x = gl_FragCoord.xy * b, h = 0.5 * u.vb.xy;\n"
+    "    float m = abs(u.dk.w) - length((1.5 * b + VRS_T) / h);\n"
+    "    if (length((x - u.vc.xy) / h) < m || (u.va.y > 1.5 && length((x - u.vc.zw) / h) < m)) { o = u.dk.w < 0.0 ? vec4(1.0, 0.0, 1.0, 1.0) : vec4(0.0); return; }\n"
+    "  }\n"
     "  vec3 c = u.ea.x > 0.5 ? fade_low(ivec2(gl_FragCoord.xy), b, k) : fade_px(out_pos(gl_FragCoord.xy * b), k);\n"
     "  o = vec4(c, k);\n"
     "}\n";
@@ -1258,6 +1268,7 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
             for (int i = 0; i < 2; i++) {
                 UBlock ul = u;
                 ul.fw[1] = (float)rl[i][0], ul.fw[2] = (float)rl[i][1];
+                ul.dk[3] = cfg.low * (i == 0 ? sh->r0 : fmaxf(sh->r0, sh->r1));
                 VkDescriptorSet ls = make_set(&ul, in->depth, in->color, g.mask[0].view, g.tint[cur].view);
                 begin(cb, g.low[i].view, VK_IMAGE_LAYOUT_GENERAL, g.low[i].w, g.low[i].h);
                 if (i == 0 && sh->r1 > 0) {  // (the middle ring's image is only read inside the ring: its box about the foci)
