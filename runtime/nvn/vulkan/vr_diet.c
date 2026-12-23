@@ -160,6 +160,8 @@ bool vr_saving(int what) {
             {VR_CLEAR_DEFER, "LARECOMP_VR_CLEAR_DEFER", 0},
             {VR_COPY_LAZY, "LARECOMP_VR_COPY_LAZY", 1},
             {VR_WATER_LAZY, "LARECOMP_VR_WATER_LAZY", 1},
+            {VR_POST_FOLD, "LARECOMP_VR_POST_FOLD", 1},
+            {VR_POST_REUSE, "LARECOMP_VR_POST_REUSE", 1},
         };
         // On by default: the alias (image-equal at every checked spot, docs/af/PASSES.md; 0.1 to 0.4 ms of GPU less on
         // the Steam Frame). Off: the deferral (image-equal too, but on the Frame's Turnip the frame took 0.7 to 0.9 ms
@@ -173,11 +175,12 @@ bool vr_saving(int what) {
         const char *f = getenv("LARECOMP_VR_CLEAR_FOLD");
         if (f && *f && !atoi(f)) mask &= ~VR_CLEAR_DEFER;   // (LARECOMP_VR_CLEAR_FOLD=0: no held begin, so no deferral)
         if (mask & VR_CLEAR_DEFER) mask |= VR_CLEAR_FOLD;  // (the deferral takes back the held begin)
+        if (!(mask & VR_POST_FOLD)) mask &= ~VR_POST_REUSE;  // (only the merged pass can turn them to another view)
         if (!stereo_wanted()) mask = 0;
-        LOG("[diet] VR savings:%s%s%s%s%s%s%s (LARECOMP_VR_CLEAR_FOLD, _CLEAR_DEFER, _COPY_ALIAS, _PRESENT_COPY, _COPY_LAZY, _WATER_LAZY)\n",
+        LOG("[diet] VR savings:%s%s%s%s%s%s%s%s%s (LARECOMP_VR_CLEAR_FOLD, _CLEAR_DEFER, _COPY_ALIAS, _PRESENT_COPY, _COPY_LAZY, _WATER_LAZY, _POST_FOLD, _POST_REUSE)\n",
             mask & VR_CLEAR_FOLD ? " clear-fold" : "", mask & VR_CLEAR_DEFER ? " clear-defer" : "", mask & VR_COPY_ALIAS ? " copy-alias" : "",
             mask & VR_PRESENT_COPY ? " present-copy" : "", mask & VR_COPY_LAZY ? " copy-lazy" : "",
-            mask & VR_WATER_LAZY ? " water-lazy" : "", mask ? "" : " none");
+            mask & VR_WATER_LAZY ? " water-lazy" : "", mask & VR_POST_FOLD ? " post-fold" : "", mask & VR_POST_REUSE ? " post-reuse" : "", mask ? "" : " none");
     }
     return (mask & what) && stereo_active();
 }

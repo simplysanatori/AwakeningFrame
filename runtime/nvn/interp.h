@@ -14,6 +14,11 @@ int interp_wanted(void);
 extern bool g_interp_log, g_interp_replaying;
 bool interp_list_submitted(uint64_t handle);  // true for the frame's first list (the backend saves its state then)
 void interp_draw(uint64_t key, bool depth_only);  // depth_only: no colour target (a shadow pass)
+// The draw being logged or replayed, and going back to one (exec.c: a draw that waited is made later): again: its uniform blocks are
+// logged, or read, from the start
+typedef struct { int32_t draw; uint32_t cb; } InterpAt;
+InterpAt interp_at(void);
+void interp_at_set(InterpAt a, bool again);
 const void *interp_cbuf(int stage, int k, int slot, const void *src, uint64_t size, uint64_t used);  // used: bytes the shader reads
 // The tape (renderer.m: an in-between plays the frame's recorded Metal calls back): the copy interp_cbuf logged last
 // (-1: none), and a logged copy's blended bytes for the image being made (NULL: the frame's own are shown)

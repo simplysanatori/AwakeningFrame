@@ -45,6 +45,8 @@ Findings against the plan:
 ## The diet (VR mode only, on by default; flat unchanged)
 
 `LARECOMP_VR_DIET`: unset / `1` all, `0` none, or a list of `dof`, `merge`, `smaa`.
+What it learns of the tilt-shift ages by the game's frames, an in-between's by its frame's; `[diet] tilt-shift:` counts the
+composites left out and those that needed a copy (at a warp).
 
 - **dof**: the downsample draws whose targets only feed the composite are left out (learned each frame from the
   composite's inputs; the post targets alternate between two sets from frame to frame). The composite is left out too:
@@ -142,6 +144,20 @@ The savings (all VR only, flat unchanged; on by default: the alias, the lazy cop
   pass are their only readers). While no draw has read them for 30 frames their draws are left out; the clears stay. The
   first frame with water again shows the cleared image in it. Water nobody sees does not count (Mabe has some in its lists), and a draw
   counts as seen a little outside the view, so that frame is at the view's edge. An in-between leaves out what its frame did. `LARECOMP_VR_WATER_LOG=1` logs the changes.
+- `LARECOMP_VR_POST_FOLD` (on; `0` off), "The last passes in one": the game ends its picture with three full-size passes, the
+  scene times its two AO maps, that plus the glow, and the tonemap into the eyes' output. The first two wait and the tonemap
+  draws all three: its own shader with the others' reads put in front of its one texture read (`runtime/nvn/vulkan/post_fold.h`,
+  `tools/test_post_fold.c`). Two full-size loads and stores a picture less. Whatever else reads or writes their targets, or
+  writes what they read, gets them drawn first; a read later in the same frame gets them drawn then, and a place that does so
+  for 8 frames has them drawn as they come for 900. A read of a target left out in an earlier frame is logged (`has been read`) and ends the saving
+  for the session. Until the merged pipeline is built the three are drawn as they come. `2` (a test): they wait and are then always drawn apart.
+- `LARECOMP_VR_POST_REUSE` (on; `0` off; needs the one above): an in-between leaves out the AO's and the glow's own passes, with
+  the copies and clears that only feed them, and takes its frame's. The merged pass reads them where the frame's view saw the same
+  direction (the head's rotation between the two; its own movement in a refresh is a fraction of an AO pixel at the table's
+  distance). Their targets are learned from the frame's draws; one that anything else reads is drawn by the in-between itself
+  (`[diet] in-betweens draw ...`). `2` (a test): not turned. `LARECOMP_VR_POST_SHOT=<frame>[,...]:<dir>` draws one in-between turned, not
+  turned and with its own, for the same views.
+- `[diet] last passes:` counts both, every 1200 frames.
 - `LARECOMP_VR_PREPASS` (`1` draws the full-size depth pre-pass, `0` leaves it out; without it: left out on Adreno, so on the
   Steam Frame, drawn elsewhere). Without the pre-pass the colour pass tests LESS_OR_EQUAL and writes depth, as it does for ring
   draws. The pictures at Mabe, the forest, the house and Tail Cave are the same but for what moves. More is shaded twice, but on the Frame

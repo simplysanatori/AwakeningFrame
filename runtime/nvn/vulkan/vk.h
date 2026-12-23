@@ -157,6 +157,7 @@ typedef struct TexBackend {
     // mv_tw: twinned (as a stereo-v1 twin exists): latched for the candidates not presented when an eye-1 run starts
     // (vk_mv_latch), or by vk_stereo_twin_add; kept when the texture is presented later.
     bool mv2, mv_tw;
+    uint8_t post;  // (exec.c, the last passes in one) POST_* bits
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];
     uint8_t nview_fmt;

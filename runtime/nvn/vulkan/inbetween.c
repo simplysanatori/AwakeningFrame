@@ -539,6 +539,34 @@ static bool ib_target(int eye, VkImage *img, VkImageView *view, VkFormat *fmt, V
     g_ext = t.extent;
     return true;
 }
+// LARECOMP_VR_POST_SHOT=<frame>[,<frame>...]:<dir> (a test of LARECOMP_VR_POST_REUSE; the head turning): that frame's first in-between
+// drawn four times for the same views, <dir>/stereo_<n>_eye<e>.png, n = frame * 10 + 1 (the frame's AO and glow, turned), 2 (not turned),
+// 3 and 4 (its own: what they should look like, and what differs between two that are the same). The own ones last: they draw over the frame's
+static void post_shot(uint64_t frame) {
+    extern int vk_post_reuse_test;  // (exec.c)
+    extern void vk_stereo_dump(const char *dir, uint64_t frame);
+    static const char *at, *dir;
+    if (!at) {
+        at = getenv("LARECOMP_VR_POST_SHOT"), at = at ? at : "";
+        for (const char *p = at; *p && !dir; p++) if (*p == ':') dir = p + 1;
+    }
+    for (const char *p = at; dir && p < dir;) {
+        char *e;
+        uint64_t f = strtoull(p, &e, 10), seq;
+        if (e == p) break;
+        p = e + 1;
+        if (f != frame) continue;
+        for (int i = 1; i <= 4; i++) {
+            uint32_t filled[2][2] = {{0}};
+            vk_post_reuse_test = i > 2 ? 0 : i;
+            stereo_inbetween(ib_target, &seq, filled);
+            vk_stereo_dump(dir, frame * 10 + (uint64_t)i);
+        }
+        vk_post_reuse_test = -1;
+        LOG("[inbetween] frame %llu: LARECOMP_VR_POST_SHOT\n", (unsigned long long)frame);
+    }
+}
+
 
 // Whether refresh k of a set is the next frame's as it is now: a hold at 30 can end between the set and its last in-between, and the
 // next frame would wait for that one's time
@@ -624,6 +652,7 @@ static void frame_inbetweens(void) {
         uint32_t stale = g_cam_stale;
         extern void ib_motion(int k, int n, uint64_t frame, bool (*eye_target)(int, VkImage *, VkImageView *, VkFormat *, VkExtent2D *));
         ib_motion(k, n, frame, ib_target);  // (LARECOMP_XR_INBETWEEN_MOTION: the time its moving things are drawn at)
+        if (k == 1) post_shot(frame);
         int drawn = stereo_inbetween(ib_target, &seq, filled);
         vr_ib_drew(&S.drawn, seq);  // (the GPU's work whatever becomes of it)
         st.stale += g_cam_stale != stale;  // (a camera changed since the replay's latch: the game's own drawn there)

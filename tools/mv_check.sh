@@ -38,7 +38,7 @@
 # spots.tsv, sessions.tsv. Prints a pass/fail table; exit 0 all pass, 1 a FAIL, 2 usage, 75 could not run.
 # Each session holds ~/.cache/af-bench-lock while it runs (released after; a session is ~2.5 minutes), never runs beside
 # another lasrecomp, and waits for ~/.cache/headset-in-use to clear. Environment: AF_HEADSET_FLAG, AF_BENCH_LOCK, AF_BENCH_PRIORITY,
-# MV_CHECK_PYTHON (a Python with PIL), XRMOCK_JSON, VR_TOUR_SAVE (the test save folder holding save_0/).
+# MV_CHECK_INPUT (more LARECOMP_INPUT events, after the ones that load the save), MV_CHECK_PYTHON (a Python with PIL), XRMOCK_JSON, VR_TOUR_SAVE (the test save folder holding save_0/).
 set -uo pipefail
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TREE=$(cd "$SELF/.." && pwd)
@@ -168,7 +168,7 @@ for s in "${SPOTS[@]}"; do
     printf '%d\t%s\t%d\n' $i "$n" $((base + DWELL)) >> "$OUT/spots.tsv"; i=$((i + 1))
 done
 LAST=$((START + i * STEP + 30))
-INPUT=${LOGIN%,}; HOSTINPUT=${EXTRA%,}   # (the menu's events are host events: LARECOMP_HOST_INPUT, as tools/menu_focus_sweep.sh)
+INPUT=${LOGIN%,}${MV_CHECK_INPUT:+,$MV_CHECK_INPUT}; HOSTINPUT=${EXTRA%,}   # (the menu's events are host events: LARECOMP_HOST_INPUT, as tools/menu_focus_sweep.sh)
 
 # ---- the machine: the headset, the bench lock, other games
 CHILD=0 HELD=0

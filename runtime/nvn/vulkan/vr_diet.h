@@ -29,6 +29,9 @@ DietAct vr_diet_draw(uint64_t fs_hash, int eye, NvnTexture *rt, bool fixed, int 
 // on the same attachments; needs, and turns on, VR_CLEAR_FOLD; LARECOMP_VR_CLEAR_FOLD=0 turns both off).
 // VR_COPY_LAZY: LARECOMP_VR_COPY_LAZY (the scene's RGBA16F copy is made only when something reads it).
 // VR_WATER_LAZY: LARECOMP_VR_WATER_LAZY (the 704 x 396 passes water reads are left out while no water is drawn).
-// On by default: VR_COPY_ALIAS, VR_COPY_LAZY and VR_WATER_LAZY.
-enum { VR_CLEAR_FOLD = 1, VR_COPY_ALIAS = 2, VR_PRESENT_COPY = 4, VR_CLEAR_DEFER = 8, VR_COPY_LAZY = 16, VR_WATER_LAZY = 32 };
+// VR_POST_FOLD: LARECOMP_VR_POST_FOLD (the AO's apply, the glow's add and the tonemap in one full-size pass, post_fold.h).
+// VR_POST_REUSE: LARECOMP_VR_POST_REUSE (an in-between takes the frame's AO and glow, turned to its own view; needs VR_POST_FOLD).
+// On by default: VR_COPY_ALIAS, VR_COPY_LAZY, VR_WATER_LAZY, VR_POST_FOLD and VR_POST_REUSE.
+enum { VR_CLEAR_FOLD = 1, VR_COPY_ALIAS = 2, VR_PRESENT_COPY = 4, VR_CLEAR_DEFER = 8, VR_COPY_LAZY = 16, VR_WATER_LAZY = 32,
+       VR_POST_FOLD = 64, VR_POST_REUSE = 128 };
 bool vr_saving(int what);

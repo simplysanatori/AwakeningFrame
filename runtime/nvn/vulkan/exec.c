@@ -36,6 +36,7 @@
 #include "vr_diet.h"
 #include "foveation.h"
 #include "passlog.h"
+#include "post_fold.h"
 
 // ---- stereo executor (VR mode, stereo.h; docs/af/STEREO.md): the eye being executed (-1: not in stereo). In eye 1 a
 // draw, clear or copy runs only when a target is twinned (vk_tex_twinned); compute, counters and read-backs run in
@@ -2466,6 +2467,7 @@ typedef struct {
     VkDescriptorSetLayout set_layout[3];  // [2] (compute: [1]): the heap chunk set (gmem_chunk_layout)
     VkPipelineLayout layout;
     bool vs_uses_vid;
+    bool fold;               // (LARECOMP_VR_POST_FOLD) the tonemap with the AO's apply and the glow's add in it (post_warm)
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     uint64_t prep_vh, prep_fh;  // (prepared programs: their code hashes, for LARECOMP_PREP_CHECK)
     uint64_t fs_rt_hash;        // (LARECOMP_VK_SHADER_STATS: the fragment hash the GPU profile shows)
@@ -3548,13 +3550,24 @@ static bool alias_make(NvnTexture *src, NvnTexture *dst, TexBackend *s, TexBacke
     return true;
 }
 
+// (the last passes in one, before draw_) what the rest of the file tells it: t is read by a draw (its textures are looked at one by
+// one), t is read by something else, or written (whole: all of it)
+enum { POST_HELD = 1, POST_LOST = 2, POST_CHAIN = 4, POST_OTHER = 8 };
+static void post_sampled(NvnTexture *t);
+static void post_read(NvnTexture *t, bool copy);
+static void post_write(NvnTexture *t, bool whole);
+static void post_gone(const NvnTexture *t);
+static const float *post_rows(void);
+static void post_after(void);  // (after draw_: the merged draw's texture slots go back)
+
 // textures.c: t is being freed - an alias source hands its contents over first
 void vk_alias_texture_destroyed(NvnTexture *t) {
     vk_pclr_texture_destroyed(t);
     if (naliases) alias_before_write(t, 0, "freed");
     lazy_gone(t);
+    post_gone(t);
 }
-void vk_alias_reset(void) { naliases = 0, lazy.n = 0; }  // (reboot: every texture goes)
+void vk_alias_reset(void) { naliases = 0, lazy.n = 0, post_gone(NULL); }  // (reboot: every texture goes)
 
 // (renderer_stats, once per stats interval) copies made aliases / renamed / partly or fully copied later
 void vk_alias_stats(void) {
@@ -3592,6 +3605,7 @@ static void resolve_feedback(Prog *pr) {
         for (int i = 0; i < infos[sg]->ntex; i++) {
             NvnTexture *t = shader_texture_object(sg, &infos[sg]->tex[i]);
             if (lazy.n) lazy_read(t);
+            if (t && t->backend && ((TexBackend *)t->backend)->post) post_sampled(t);
             if (!is_attachment(t)) continue;
             bool have = false;
             for (int k = 0; k < nfeedback; k++) have |= feedback_tex[k] == t;
@@ -6833,7 +6847,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             for (int t = 0; t < si->ntex && t < 64; t++) {  // scale x, y, content part x, y
                 rs[1 + t][0] = tex_sc[sg][t][0]; rs[1 + t][1] = tex_sc[sg][t][1]; rs[1 + t][2] = tex_fr[sg][t][0]; rs[1 + t][3] = tex_fr[sg][t][1];
             }
-            if (lean) bi[n] = ubo_span(rscale_dedupe(sg, (const float (*)[4])rs, si->ntex < 64 ? si->ntex : 64), sizeof rs);
+            if (p->fold && sg) memcpy(rs[POST_ROW], post_rows(), POST_ROWS * 16);
+            if (lean) bi[n] = ubo_span(rscale_dedupe(sg, (const float (*)[4])rs, p->fold && sg ? POST_ROW + POST_ROWS - 1 : si->ntex < 64 ? si->ntex : 64), sizeof rs);
             else bi[n] = ubo_span(copy_dedupe(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, sizeof rs, 256), sizeof rs);
         } else {
             float zero[RECOLOUR_TINT_FLOATS] = {0};
@@ -7347,6 +7362,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     st_cs_stores = cp->si->uses_gmem_store;
     for (int i = 0; i < cp->si->ntex && npclr; i++) pclr_flush_tex(shader_texture_object(5, &cp->si->tex[i]));  // (CLEAR_DEFER)
     for (int i = 0; i < cp->si->ntex && lazy.n; i++) lazy_read(shader_texture_object(5, &cp->si->tex[i]));
+    for (int i = 0; i < cp->si->ntex; i++) post_read(shader_texture_object(5, &cp->si->tex[i]), false);
     ring_split();  // (before anything of this dispatch is recorded)
     snap_apply(5, 0xFFFF);  // (overlap) every bound slot: the probe / copy decision per range, before gfast and the sets read the table
     vk_end_pass();
@@ -7958,6 +7974,7 @@ static void draw(CmdRec *r, bool indexed) {
     uint32_t stale0 = g_cam_stale;
     st_cc_mask = 0;
     draw_(r, indexed);
+    post_after();
     if (g_eye >= 0 && st_cc_on && cam_override_active()) stereo_cc_draw(r, stale0);
     if (st_redirected) {  // (VR pass diet, merge: the pass stays open for the next draw into the same clone)
         st_redirected = false;
@@ -8799,6 +8816,328 @@ static Prog *mv_program(Prog *pr, const ShaderKey *vkey, const ShaderKey *fkey) 
     return mp;
 }
 
+// ---- the scene's last passes in one (docs/af/PASSES.md "The last passes in one"; post_fold.h). The game ends its picture with three
+// full-size passes: the scene times its two AO maps, that plus the glow, the tonemap (into the eyes' output: stereo_composite). On a
+// tiled GPU each is a load, a store and a texture read of the whole eye. LARECOMP_VR_POST_FOLD: the first two wait, and the tonemap draws
+// all three (its own shader with the others' reads in it). Whatever else reads or writes their targets, or writes what they read, before
+// that gets them drawn first, as does a read later in the same frame. A target left out is noted (POST_LOST): it holds an older picture until
+// it is written whole again; a read of it is logged and ends the saving. =2 (a test): they wait and are then always drawn.
+// LARECOMP_VR_POST_REUSE: an in-between of a frame drawn so leaves out the AO's and the glow's own passes and their copies (POST_CHAIN:
+// their targets, learned from the frame's draws; one that anything else reads is not: POST_OTHER) and takes the frame's, each read
+// turned by the head's rotation between the two views. =2 (a test): not turned.
+#define FS_AO_APPLY 0xbbb2410a6d696a78ull   // t0, t1: the AO at 480 x 270 and 240 x 135, t2: the scene
+#define FS_GLOW_ADD 0x5bcc5bba74542b30ull   // t0: the glow, t1: the scene with its AO; cbuf 6: its strength
+#define FS_TONEMAP 0xca3fbe0c31ec2974ull    // t0: that
+#define FS_AO 0xd7fe0c3e3c480af7ull         // t0: the depth at 480 x 270
+#define FS_BLUR 0x589f0038ffc39255ull       // (the AO's and the glow's)
+#define FS_GLOW_IN 0xf2f5df1c1be118a0ull    // t0: the scene at half size
+#define FS_GLOW_UP 0x6d74240865f058e4ull
+#define POST_REC 32  // (a held draw's command, in words)
+typedef struct { __typeof__(st) s; uint64_t rec[POST_REC]; InterpAt at; bool indexed; } PostDraw;
+static void draw_(CmdRec *r, bool indexed);
+static struct {
+    int n;               // waiting: 1 the AO's apply, 2 the glow's add too
+    bool drawn;          // the tonemap has drawn them: t[] hold an older picture
+    uint64_t frame;      // theirs
+    PostDraw d[2];
+    NvnTexture *t[2], *in[4];  // their targets; what they read: the scene, the AO maps, the glow
+    uint64_t h[4];       // (in's handles)
+    float k[4];          // the glow's strength
+    float rows[POST_ROWS][4];
+    uint64_t ok_frame;   // the last frame drawn so, with its views: its in-betweens are too
+    bool view;
+    float V[2][16], P[2][16];
+    bool off, making, swapped;
+    uint64_t tex_was[4];
+    uint64_t rest;       // not before this frame (something reads them after the tonemap)
+    int late;            // frames in a row in which something did
+    Prog *base, *fp;     // the tonemap's multiview program and the merged one made from it
+    bool pipe;
+    int slot0;
+    struct { NvnTexture *s, *d; } cp[16];  // this frame's copies
+    int ncp;
+    uint64_t cp_frame;
+    uint64_t n_drawn, n_ib, n_made, n_late, n_left[3];
+} pf;
+static const int k_post_slot[3] = {29, 30, 31};  // (the AO maps' and the glow's texture slots for the merged draw)
+static const float *post_rows(void) { return pf.rows[0]; }
+static uint64_t post_frame(void) { return renderer_exec_frame() - interp_replay_salt(); }  // (an in-between's: its frame's)
+int vk_post_reuse_test = -1;  // (inbetween.c, LARECOMP_VR_POST_SHOT) for the next in-between: the reuse's mode
+static int post_mode(int what, const char *env) {  // 0 off, 1 on, 2 the test
+    static int v[2] = {-1, -1};
+    int i = what == VR_POST_REUSE;
+    if (v[i] < 0) v[i] = getenv(env) ? atoi(getenv(env)) : 1;
+    if (i && vk_post_reuse_test >= 0 && g_interp_replaying) return vk_post_reuse_test;
+    return vr_saving(what) ? v[i] : 0;
+}
+static uint8_t post_bits(const NvnTexture *t) { return t && t->backend ? ((TexBackend *)t->backend)->post : 0; }
+static void post_set(NvnTexture *t, uint8_t on, uint8_t off) { if (t && t->backend) ((TexBackend *)t->backend)->post = (uint8_t)((((TexBackend *)t->backend)->post & ~off) | on); }
+static void post_log(void) {
+    uint64_t n = pf.n_drawn;
+    if (n == 1 || n % 1200 == 0)
+        LOG("[diet] last passes: %llu in one (and %llu of in-betweens), %llu drawn apart after all, %llu read after the tonemap; left out of in-betweens: draws %llu, clears %llu, copies %llu (frame %llu)\n",
+            (unsigned long long)n, (unsigned long long)pf.n_ib, (unsigned long long)pf.n_made, (unsigned long long)pf.n_late, (unsigned long long)pf.n_left[0],
+            (unsigned long long)pf.n_left[1], (unsigned long long)pf.n_left[2], (unsigned long long)post_frame());
+}
+static void post_forget(void) {  // what waited is not drawn: its targets hold an older picture
+    for (int i = 0; i < pf.n; i++) post_set(pf.t[i], POST_LOST, POST_HELD);
+    pf.n = 0, pf.drawn = false;
+}
+static void post_tick(void) { if (pf.n && pf.frame != post_frame()) post_forget(); }
+static void post_gone(const NvnTexture *t) {  // t is destroyed (NULL: every texture)
+    bool ours = !t;
+    for (int i = 0; i < 2; i++) ours |= t == pf.t[i];
+    for (int i = 0; i < 4; i++) ours |= t == pf.in[i];
+    if (ours) pf.n = 0, pf.drawn = false;
+    if (!t) pf.base = pf.fp = NULL, pf.ncp = 0;
+}
+// what waits (or was drawn by the tonemap) is drawn into its own targets now, as the game asked
+static void post_make(const char *why) {
+    if (!pf.n || pf.making) return;
+    static __typeof__(st) was;  // (too large for the stack to hold twice)
+    was = st;
+    uint64_t fs = g_cur_fs_hash;
+    bool comp = wx_composite, mir = wx_mirror, back = pause_backdrop, red = st_redirected;
+    float mw = g_mirror_w, ao = g_ao_taps;
+    int n = pf.n;
+    if (pf.drawn) pf.n_late++; else pf.n_made++;
+    if (pf.n_late + pf.n_made <= 8) LOG("[diet] last passes: drawn apart in frame %llu (%s)\n", (unsigned long long)post_frame(), why);
+    pf.making = true;
+    InterpAt at = interp_at();  // (their uniform blocks are logged, or read, as theirs: not the draw's that made this happen)
+    for (int i = 0; i < n; i++) {
+        interp_at_set(pf.d[i].at, true);
+        post_set(pf.t[i], 0, POST_HELD | POST_LOST);
+        vk_end_pass();
+        st = pf.d[i].s;
+        st.rt_dirty = true;
+        st_redirected = false;
+        draw_((CmdRec *)pf.d[i].rec, pf.d[i].indexed);
+    }
+    vk_end_pass();
+    interp_at_set(at, false);
+    pf.making = false, pf.n = 0, pf.drawn = false;
+    st = was;
+    st.rt_dirty = true;
+    st_redirected = red, wx_composite = comp, wx_mirror = mir, pause_backdrop = back, g_mirror_w = mw, g_ao_taps = ao, g_cur_fs_hash = fs;
+}
+static void post_lost_read(const NvnTexture *t) {
+    if (pf.off) { post_set((NvnTexture *)t, 0, POST_LOST); return; }
+    pf.off = true;
+    post_set((NvnTexture *)t, 0, POST_LOST);
+    LOG("[diet] a target of the last passes that was left out has been read (%ux%u, fs %016llx, frame %llu): they are drawn apart from now on\n", t->width,
+        t->height, (unsigned long long)g_cur_fs_hash, (unsigned long long)post_frame());
+}
+static void post_not_ours(NvnTexture *t) {  // an AO or glow target that something else reads: in-betweens draw it
+    static int n;
+    post_set(t, POST_OTHER, POST_CHAIN);
+    if (n++ < 8) LOG("[diet] in-betweens draw %ux%u fmt %#x themselves: fs %016llx reads it\n", t->width, t->height, t->format, (unsigned long long)g_cur_fs_hash);
+}
+static bool post_reader(uint64_t fs) {
+    return fs == FS_AO || fs == FS_BLUR || fs == FS_GLOW_IN || fs == FS_GLOW_UP || fs == FS_AO_APPLY || fs == FS_GLOW_ADD || fs == FS_TONEMAP;
+}
+// a draw samples t, one of ours: held targets were seen to in post_draw
+static void post_sampled(NvnTexture *t) {
+    uint8_t b = post_bits(t);
+    if (b & POST_LOST) post_lost_read(t);
+    if ((b & POST_CHAIN) && !g_interp_replaying && !post_reader(g_cur_fs_hash)) post_not_ours(t);
+}
+static void post_read(NvnTexture *t, bool copy) {  // a copy or a dispatch reads t
+    if (!post_bits(t)) return;
+    post_tick();
+    if (pf.n && (t == pf.t[0] || t == pf.t[1])) post_make("read by a copy or a dispatch");
+    if (post_bits(t) & POST_LOST) post_lost_read(t);
+    if ((post_bits(t) & POST_CHAIN) && !copy && !g_interp_replaying) post_not_ours(t);  // (a copy: post_copied_on)
+}
+static void post_write(NvnTexture *t, bool whole) {  // t is written by a clear, a copy or an upload
+    if (pf.n) {
+        post_tick();
+        bool hit = pf.n && (t == pf.t[0] || (pf.n == 2 && t == pf.t[1]));
+        for (int i = 0; pf.n && i < (pf.n == 2 ? 4 : 3); i++) hit |= t == pf.in[i];
+        if (hit && !pf.making) { if (pf.drawn) post_forget(); else post_make("written before the tonemap"); }
+    }
+    if (post_bits(t) & POST_LOST) { if (whole) post_set(t, 0, POST_LOST); else post_lost_read(t); }
+}
+// (in-betweens) a draw or a clear into t, or a copy into it (kind 0, 1, 2), that this frame's in-between leaves out
+static bool post_reuse(const NvnTexture *t, int kind) {
+    if (!g_interp_replaying || g_eye != 0 || pf.making || !(post_bits(t) & POST_CHAIN) || pf.off || pf.ok_frame != post_frame() || !pf.view ||
+        !g_eye_full_depth[0] ||  // (without it the edge reads the AO's depth: stereo_eye_post)
+        !post_mode(VR_POST_REUSE, "LARECOMP_VR_POST_REUSE"))
+        return false;
+    pf.n_left[kind]++;
+    return true;
+}
+static void post_copy(NvnTexture *s, NvnTexture *d) {  // (a frame's copies: which of them only feed the AO and the glow)
+    if (g_interp_replaying || g_eye != 0) return;
+    uint64_t f = post_frame();
+    if (f != pf.cp_frame) pf.cp_frame = f, pf.ncp = 0;
+    if (s && d && pf.ncp < 16) pf.cp[pf.ncp].s = s, pf.cp[pf.ncp++].d = d;
+    else if (s && (post_bits(s) & POST_CHAIN)) post_not_ours(s);  // (no room to follow it)
+    if (s && d && pf.drawn && (post_bits(s) & POST_CHAIN) && !(post_bits(d) & POST_CHAIN)) post_not_ours(s);
+}
+static void post_copied_on(void) {  // (at the tonemap: every target of theirs is known) one that is copied to something else is not theirs alone
+    for (int i = 0; pf.cp_frame == post_frame() && i < pf.ncp; i++)
+        if ((post_bits(pf.cp[i].s) & POST_CHAIN) && !(post_bits(pf.cp[i].d) & POST_CHAIN)) post_not_ours(pf.cp[i].s);
+}
+static void post_chain(NvnTexture *t) { if (t && !(post_bits(t) & POST_OTHER)) post_set(t, POST_CHAIN, 0); }
+static bool post_copied(const NvnTexture *t) {
+    for (int i = 0; pf.cp_frame == post_frame() && i < pf.ncp; i++) if (pf.cp[i].d == t) return true;
+    return false;
+}
+static void post_chain_in(NvnTexture *t) {  // t: a copy they start from, and that copy's source where it is one too (the depth: full -> half -> 480 x 270)
+    if (!post_copied(t)) return;
+    post_chain(t);
+    for (int i = 0; i < pf.ncp; i++) if (pf.cp[i].d == t && post_copied(pf.cp[i].s)) post_chain(pf.cp[i].s);
+}
+static NvnTexture *post_tex(const Prog *pr, int i) { return i < pr->fi->ntex ? shader_texture_object(1, &pr->fi->tex[i]) : NULL; }
+// a full-screen draw of the whole of a both-eyes target, nothing kept of what was there
+static bool post_whole(const CmdRec *r) {
+    const NvnTexture *t = st.rt.color[0];
+    return st.rt.ncolor == 1 && t && t->backend && vk_b_layered(t->backend) && ((TexBackend *)t->backend)->image && !(st.color_state[0] & 1) &&
+           (st.channel_mask & 7) == 7 && r->x[2] <= 6 && (!st.rt.depth || (!st.ds[0] && !st.ds[3])) && (!st.rt.has_cview[0] || view_plain(&st.rt.cview[0], t)) &&
+           st.viewport[0][0] == 0 && st.viewport[0][1] == 0 && st.viewport[0][2] >= t->width && st.viewport[0][3] >= t->height &&
+           st.scissor[0][0] <= 0 && st.scissor[0][1] <= 0 && (int64_t)st.scissor[0][0] + st.scissor[0][2] >= (int64_t)t->width &&
+           (int64_t)st.scissor[0][1] + st.scissor[0][3] >= (int64_t)t->height && mv_rt_kind() == 1;
+}
+static void post_why(const char *why, int a, int b) {  // (the first few times) what keeps them apart
+    static int n;
+    if (n++ < 12) LOG("[diet] last passes: frame %llu%s: %s (%d %d)\n", (unsigned long long)post_frame(), g_interp_replaying ? ", an in-between" : "", why, a, b);
+}
+static bool post_hold(const CmdRec *r, bool indexed, int i) {
+    if (r->size > sizeof pf.d[i].rec) { post_why("the command is too long", (int)r->size, i); return false; }
+    NvnTexture *t = st.rt.color[0];
+    memcpy(pf.d[i].rec, r, r->size);
+    pf.d[i].s = st, pf.d[i].indexed = indexed, pf.d[i].at = interp_at();
+    pf.t[i] = t, pf.n = i + 1, pf.drawn = false, pf.frame = post_frame();
+    post_set(t, POST_HELD, POST_LOST);
+    renderer_mark_gpu_owned(t);  // (a pass's bookkeeping, as if it had been drawn)
+    renderer_texture_first_write(t);
+    renderer_texture_level_fresh(t);
+    renderer_texture_frame_fresh(t);
+    if (pl_any()) pl_note("last passes: %06x waits", (unsigned)((uintptr_t)t & 0xffffff));
+    return true;
+}
+// The merged program and its pipeline, made from the tonemap's as it is drawn (pp: its pipeline). Until both are there the three
+// passes are drawn as they come: a frame must never be without its picture
+static void post_warm(Prog *mp, const Pipe *pp) {
+    if (pf.base != mp) {
+        pf.base = mp, pf.fp = NULL, pf.pipe = false;
+        pf.slot0 = ((int)mp->fi->tex[0].handle_offset - 0x20) / 8;
+        char *src = mp->fi->ntex == 1 && mp->fi->uses_rscale && !g_mv_bits[0] && !g_mv_bits[1] && g_tex_amask == 1 && pf.slot0 >= 0 && pf.slot0 < k_post_slot[0]
+                        ? post_fold_source(mp->fi->msl) : NULL;
+        if (!src) { LOG("[diet] last passes: the tonemap's shader is not the one known: drawn apart\n"); return; }
+        Prog *p = calloc(1, sizeof *p);
+        ShaderInfo *fi = malloc(sizeof *fi);
+        *fi = *mp->fi;
+        fi->msl = src, fi->ntex = POST_TEX;
+        for (int i = 0; i < 3; i++) fi->tex[1 + i] = fi->tex[0], fi->tex[1 + i].handle_offset = 0x20 + 8 * (uint32_t)k_post_slot[i];
+        for (int i = 0; i < 2; i++) p->code[i] = mp->code[i], p->cmax[i] = mp->cmax[i], p->csize[i] = mp->csize[i];
+        p->vi = mp->vi, p->fi = fi, p->vkey = mp->vkey, p->fkey = mp->fkey, p->vs_uses_vid = mp->vs_uses_vid, p->fold = true;
+        pf.fp = p;
+        run_job(compile_program, p);
+    }
+    if (!pf.fp || pf.pipe || atomic_load(&pf.fp->state) != 1) return;
+    PipeKey k = pp->k;
+    k.prog = pf.fp;
+    uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
+    if (!ph) ph = 1;
+    uint32_t s = (uint32_t)(ph ^ (ph >> 29)) & (PIPE_TAB - 1);
+    while (pipe_tab[s].key && pipe_tab[s].key != ph) s = (s + 1) & (PIPE_TAB - 1);
+    if (!pipe_tab[s].pipe) {
+        Pipe *n = calloc(1, sizeof *n);
+        n->k = k;
+        pipe_tab[s].key = ph, pipe_tab[s].pipe = n;
+        run_job(build_pipeline, n);
+    }
+    pf.pipe = atomic_load(&pipe_tab[s].pipe->state) == 1;
+    if (pf.pipe) LOG("[diet] last passes: the merged pass is ready (frame %llu)\n", (unsigned long long)post_frame());
+}
+// The draw about to be made: 0 as it is, 1 it waits (left out for now), 2 the tonemap, with the two that wait in it
+static int post_draw(const CmdRec *r, bool indexed, const Prog *pr) {
+    int mode = post_mode(VR_POST_FOLD, "LARECOMP_VR_POST_FOLD");
+    if (!mode || pf.making || g_eye != 0 || !g_mv_run || !st.rt.ncolor || !st.rt.color[0]) return 0;
+    uint64_t fs = g_cur_fs_hash, f = post_frame();
+    NvnTexture *rt = st.rt.color[0];
+    if (!g_interp_replaying && post_mode(VR_POST_REUSE, "LARECOMP_VR_POST_REUSE")) {  // (the AO's and the glow's passes)
+        if (fs == FS_AO || fs == FS_GLOW_IN) post_chain(rt), post_chain_in(post_tex(pr, 0));
+        else if ((fs == FS_GLOW_UP || fs == FS_BLUR) && (post_bits(post_tex(pr, 0)) & POST_CHAIN)) post_chain(rt);
+        else if (post_bits(rt) & POST_CHAIN) post_not_ours(rt);
+    }
+    if (pf.n) post_tick();
+    bool next = pf.n && !pf.drawn && ((pf.n == 1 && fs == FS_GLOW_ADD) || (pf.n == 2 && fs == FS_TONEMAP)) && post_tex(pr, pf.n == 1 ? 1 : 0) == pf.t[pf.n - 1] && wx_mirror == false;
+    if (pf.n) {  // does it touch what waits, or what that reads?
+        bool rd = false, wr = false;
+        const ShaderInfo *in[2] = {pr->vi, pr->fi};
+        for (int sg = 0; sg < 2 && !next; sg++)
+            for (int i = 0; i < in[sg]->ntex; i++) {
+                NvnTexture *t = shader_texture_object(sg, (ShaderTexture *)&in[sg]->tex[i]);
+                rd |= t && (t == pf.t[0] || (pf.n == 2 && t == pf.t[1]));
+            }
+        for (int c = 0; c < st.rt.ncolor; c++) {
+            const NvnTexture *t = st.rt.color[c];
+            wr |= t && (t == pf.t[0] || (pf.n == 2 && t == pf.t[1]) || t == pf.in[0] || t == pf.in[1] || t == pf.in[2] || (pf.n == 2 && t == pf.in[3]));
+        }
+        if (rd || (wr && !pf.drawn)) {
+            bool late = pf.drawn;
+            post_make(late ? "read after the tonemap" : rd ? "read before the tonemap" : "written before the tonemap");
+            if (late && !g_interp_replaying && ++pf.late >= 8) pf.late = 0, pf.rest = f + 900;  // (this place needs them)
+            next = false;
+        } else if (wr) post_forget();
+    }
+    if (pf.off || f < pf.rest) { post_set(rt, 0, POST_LOST); return 0; }
+    if (fs == FS_AO_APPLY && !pf.n) {
+        // (an in-between as its frame was: the frame's log has the draws' uniforms as they were drawn then)
+        bool ready = g_interp_replaying ? pf.ok_frame == f : pf.pipe && pf.fp;
+        NvnTexture *t[3] = {post_tex(pr, 0), post_tex(pr, 1), post_tex(pr, 2)};
+        for (int i = 0; i < 3; i++) ready = ready && t[i] && t[i] != rt && t[i]->backend && vk_b_layered(t[i]->backend);
+        if (ready && pr->fi->ntex == 3 && t[2]->width == rt->width && t[2]->height == rt->height && post_whole(r)) {
+            pf.in[0] = t[2], pf.in[1] = t[0], pf.in[2] = t[1];
+            const int at[3] = {2, 0, 1};
+            for (int i = 0; i < 3; i++) pf.h[i] = st.tex[1][((int)pr->fi->tex[at[i]].handle_offset - 0x20) / 8];
+            if (post_hold(r, indexed, 0)) return 1;
+        } else if (pf.pipe || !pf.fp) post_why(!pf.fp ? "no merged program yet" : "the AO's pass is not as known", ready, post_whole(r));
+    } else if (next && fs == FS_GLOW_ADD) {
+        NvnTexture *g = post_tex(pr, 0);
+        Range u = st.ubuf[1][3];  // (cbuf 6)
+        if (pr->fi->ntex == 2 && g && g != rt && g != pf.t[0] && g->backend && vk_b_layered(g->backend) && rt->width == pf.t[0]->width && rt->height == pf.t[0]->height &&
+            rt != pf.t[0] && rt != pf.in[0] && u.addr && u.size >= 16 && st.tpool == pf.d[0].s.tpool && post_whole(r)) {
+            pf.in[3] = g, pf.h[3] = st.tex[1][((int)pr->fi->tex[0].handle_offset - 0x20) / 8];
+            if (!g_interp_replaying) memcpy(pf.k, (const void *)(uintptr_t)u.addr, 16);  // (an in-between: its frame's, the memory may be the next one's by now)
+            if (post_hold(r, indexed, 1)) return 1;
+        }
+        post_make("the glow's pass is not as known");
+    } else if (next && fs == FS_TONEMAP) {
+        bool fits = wx_composite && st_redirected && pf.fp && pr->fi->ntex == 1 && st.tpool == pf.d[0].s.tpool && post_whole(r);
+        if (mode == 2 || !fits) { post_make(mode == 2 ? "LARECOMP_VR_POST_FOLD=2" : "the tonemap is not as known"); return 0; }
+        memcpy(pf.rows[0], pf.k, 16);
+        float V[2][16], P[2][16];
+        bool view = stereo_eye_matrices(0, V[0], P[0]) && stereo_eye_matrices(1, V[1], P[1]);  // (stereo_composite: this picture's)
+        for (int e = 0; e < 2; e++) {
+            if (g_interp_replaying && view && pf.view && post_mode(VR_POST_REUSE, "LARECOMP_VR_POST_REUSE") == 1)
+                post_fold_rows(pf.V[e], pf.P[e], V[e], P[e], renderer_origin_lower_left(), &pf.rows[1 + 3 * e]);
+            else post_fold_same(&pf.rows[1 + 3 * e]);
+        }
+        if (!g_interp_replaying) {
+            post_copied_on();
+            pf.ok_frame = f, pf.view = view, pf.n_drawn++;
+            if (view) memcpy(pf.V, V, sizeof V), memcpy(pf.P, P, sizeof P);
+            if (pf.late > 0 && pf.n_drawn % 60 == 0) pf.late--;
+            post_log();
+        } else pf.n_ib++;
+        int slot[4] = {pf.slot0, k_post_slot[0], k_post_slot[1], k_post_slot[2]};
+        for (int i = 0; i < 4; i++) pf.tex_was[i] = st.tex[1][slot[i]], st.tex[1][slot[i]] = pf.h[i];
+        pf.swapped = true, pf.drawn = true;  // (draw puts the slots back)
+        return 2;
+    }
+    if (post_bits(rt) & POST_LOST) { if (post_whole(r)) post_set(rt, 0, POST_LOST); else post_lost_read(rt); }  // (not left out this time)
+    return 0;
+}
+static void post_after(void) {  // the merged draw is over
+    if (!pf.swapped) return;
+    int slot[4] = {pf.slot0, k_post_slot[0], k_post_slot[1], k_post_slot[2]};
+    for (int i = 0; i < 4; i++) st.tex[1][slot[i]] = pf.tex_was[i];
+    pf.swapped = false;
+}
+
 static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tp_ = SDL_GetTicksNS();
     g_mvp = false, g_tex_amask = 0, g_mv_bits[0] = g_mv_bits[1] = 0;
@@ -8861,12 +9200,12 @@ static void draw_(CmdRec *r, bool indexed) {
         if (wx_composite && !wx_mirror) stereo_composite();
         else if (g_eye == 0 && st_hud_alpha && g_hud_win && st.rt.ncolor && st.rt.color[0] == g_hud_win) stereo_hud_redirect();
         if (eye1_skip_rt()) return;
-        if (ib_skip_rt(0)) {
+        if (ib_skip_rt(0) || post_reuse(st.rt.ncolor ? st.rt.color[0] : NULL, 0)) {
             if (g_interp_log) interp_draw(interp_key(r, indexed), st.rt.ncolor == 0);  // (the cursor steps over it)
             return;
         }
     }
-    if (g_interp_log) interp_draw(interp_key(r, indexed), st.rt.ncolor == 0);  // (frame interpolation, runtime/nvn/interp.c)
+    if (g_interp_log && !pf.making) interp_draw(interp_key(r, indexed), st.rt.ncolor == 0);  // (frame interpolation, runtime/nvn/interp.c)
     ring_split();  // (before anything of this draw is recorded)
     snap_apply(0, pr->vi->ssbo_read);  // (overlap) the storage slots the shaders read: a copy where the CPU rewrites the range
     snap_apply(1, pr->fi->ssbo_read);
@@ -8965,6 +9304,11 @@ static void draw_(CmdRec *r, bool indexed) {
             wx_depth = st.rt.depth, wx_depth_frame = renderer_exec_frame(), wx_zn = st.depth_range[0][0],
             wx_zf = st.depth_range[0][1], wx_dm1 = nvn_depth_mode() == 0;
     }
+    {   // (LARECOMP_VR_POST_FOLD)
+        int pd = post_draw(r, indexed, pr);
+        if (pd == 1) return;
+        if (pd == 2) pr = pf.fp;
+    }
     if (g_debug_frame) debug_draw(pr, r, indexed);
     snow_cover_check(r, indexed, pr);  // (the snow on the ground: its stencil marks, the cover after the opaque draws)
     if (ring_route(r, indexed)) { SKIP(SK_RING); return; }  // (ring draws: a ring draw outside the eyes' colour passes)
@@ -8980,7 +9324,8 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
-    if (pass_view_mask) {  // (multiview pass: the program that draws both eyes right)
+    if (pr->fold) g_tex_amask = (1u << POST_TEX) - 1, g_mv_bits[0] = g_mv_bits[1] = 0, g_mvp = true;  // (made from a multiview program: post_warm)
+    else if (pass_view_mask) {  // (multiview pass: the program that draws both eyes right)
         Prog *mp = mv_program(pr, &vkey, &fkey);
         if (!mp) { SKIP(SK_PROG_BUILDING); return; }
         pr = mp;
@@ -9047,7 +9392,7 @@ static void draw_(CmdRec *r, bool indexed) {
         while (pipe_tab[pslot].key && pipe_tab[pslot].key != ph) pslot = (pslot + 1) & (PIPE_TAB - 1);
         pp = pipe_tab[pslot].pipe;
         if (!pp) {
-            if (shader_rec_recording()) {
+            if (shader_rec_recording() && !pr->fold) {
                 ShaderRec rec;
                 rec_from_state(&rec, vkey.flip_x, mode);
                 shader_rec_note(&rec);
@@ -9057,7 +9402,7 @@ static void draw_(CmdRec *r, bool indexed) {
             if (!pp) {
                 uint64_t vh = shader_stage_hash(&st.program->stages[0]), fh = shader_stage_hash(&st.program->stages[1]);
                 shader_first_visit("pipeline", vh, fh, ph);
-                if (prep_check_on()) {
+                if (prep_check_on() && !pr->fold) {
                     ShaderRec rec;
                     rec_from_state(&rec, vkey.flip_x, mode);
                     prep_check(&k, vh, fh, &rec);
@@ -9083,9 +9428,14 @@ static void draw_(CmdRec *r, bool indexed) {
     {   // a pipeline still building: the draw is skipped (as on Metal), unless the recorder waits for it at the bind
         // (LARECOMP_VK_RECORDER_WAIT_PIPES=1, record.c: pipe_resolve); one that failed is always skipped
         int ps = atomic_load(&pp->state);
+        for (int i = 0; pr->fold && !ps && i < 2000; i++) SDL_DelayNS(250000), ps = atomic_load(&pp->state);  // (the eyes' whole picture: never left out. Only
+                                                                                                             // where the pass's format changed since post_warm)
         if (ps == 2) { SKIP(SK_PIPE_FAILED); return; }
         if (ps != 1 && !rec_wait_pipes()) { SKIP(SK_PIPE_BUILDING); return; }
     }
+    if (g_cur_fs_hash == FS_TONEMAP && wx_composite && !wx_mirror && !pr->fold && pass_view_mask && !pf.off && !(pf.pipe && pf.base == pr) &&
+        post_mode(VR_POST_FOLD, "LARECOMP_VR_POST_FOLD"))
+        post_warm(pr, pp);
     ss_enabled();
     if (ss_need(SS_PIPE, ss.pipe == pp)) { ss.pipe = pp; rec_CmdBindPipelineObj(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pp); }
     if (g_vk.vids && ss_need(SS_VI, !memcmp(&ss.vi, &vl, sizeof vl))) { ss.vi = vl; set_vertex_input(cb, &vl); }
@@ -9999,6 +10349,7 @@ static bool lazy_copy(const TexRefRec *sr, const TexRefRec *dr, uint64_t flags) 
 
 // (VR pass diet) the whole of src into dst, both twinned scene-sized targets of one format (vr_diet.c)
 static void diet_copy(NvnTexture *src, NvnTexture *dst) {
+    post_read(src, true), post_write(dst, true);  // (LARECOMP_VR_POST_FOLD)
     TexRefRec s = {.tex = (uint64_t)(uintptr_t)src}, d = {.tex = (uint64_t)(uintptr_t)dst};
     int nl = g_mv_run && g_eye == 0 && dst && vk_b_layered(dst->backend) ? 2 : 1;  // (multiview run: both layers)
     for (int l = 0; l < nl; l++) {
@@ -10787,9 +11138,9 @@ static void exec_list(uint64_t handle, int depth) {
             if (ct_on() && index < st.rt.ncolor && st.rt.color[index])
                 LOG("[ct] clear-color %p mask %#x sc %d %d %d %d\n", (void *)st.rt.color[index], (uint32_t)r->x[2], st.scissor[0][0], st.scissor[0][1],
                     st.scissor[0][2], st.scissor[0][3]);
-            if (eye1_skip_rt() || ib_skip_rt(1)) break;
+            if (eye1_skip_rt() || ib_skip_rt(1) || post_reuse(st.rt.ncolor ? st.rt.color[0] : NULL, 1)) break;
             if (index < st.rt.ncolor && st.rt.color[index]) alias_before_write(st.rt.color[index], 0, "clear");
-            if (index < st.rt.ncolor && st.rt.color[index] && lazy.n) {
+            if (index < st.rt.ncolor && st.rt.color[index] && (lazy.n || pf.n || post_bits(st.rt.color[index]))) {
                 NvnTexture *t = st.rt.color[index];
                 bool whole = (r->x[2] & 0xF) == 0xF && (!st.rt.has_cview[index] || view_plain(&st.rt.cview[index], t)) && st.scissor[0][0] <= 0 && st.scissor[0][1] <= 0 &&
                              (int64_t)st.scissor[0][0] + st.scissor[0][2] >= (int64_t)t->width && (int64_t)st.scissor[0][1] + st.scissor[0][3] >= (int64_t)t->height;
@@ -10797,6 +11148,7 @@ static void exec_list(uint64_t handle, int depth) {
                     if (st.rt.color[i] && (st.rt.color[i]->width < t->width || st.rt.color[i]->height < t->height)) whole = false;
                 if (st.rt.depth && (st.rt.depth->width < t->width || st.rt.depth->height < t->height)) whole = false;
                 lazy_write(t, whole);
+                post_write(t, whole);
             }
             if (index < st.rt.ncolor && st.rt.color[index]) clear(index, (int)r->x[5], x, (uint32_t)r->x[2], false, 0, false, 0, 0);
             break;
@@ -10807,10 +11159,15 @@ static void exec_list(uint64_t handle, int depth) {
             NvnTexture *t = (NvnTexture *)(uintptr_t)ct->tex;
             if (!t || (g_eye == 1 && (!vk_tex_twinned(t) || (g_mv_run && vk_b_layered(t->backend))))) break;  // (mv: eye 0 did both)
             if (g_interp_replaying && g_eye == 0 && ib_shared_skip_on() && !vk_tex_twinned(t)) { ib_shared_skipped[1]++; break; }
+            if (post_reuse(t, 1)) break;
             if (g_eye == 0 && g_mv_run && vk_tex_twinned(t) && !vk_b_layered(t->backend)) mv_need_eye1 = true;
             snap_reason = "clear-texture"; snapshots_invalidate(NULL);
             alias_before_write(t, 0, "clear");
-            lazy_write(t, (!ct->has_view || view_plain(&ct->view, t)) && region_whole(ct->region, t) && ((uint32_t)r->x[4] == 0 || ((uint32_t)r->x[4] & 0xF) == 0xF));
+            {
+                bool whole = (!ct->has_view || view_plain(&ct->view, t)) && region_whole(ct->region, t) && ((uint32_t)r->x[4] == 0 || ((uint32_t)r->x[4] & 0xF) == 0xF);
+                lazy_write(t, whole);
+                post_write(t, whole);
+            }
             RtState saved = st.rt;
             int32_t sc[4];
             memcpy(sc, st.scissor[0], sizeof sc);
@@ -10831,7 +11188,7 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_CLEAR_DEPTH_STENCIL:
-            if (eye1_skip_rt() || ib_skip_rt(1)) break;
+            if (eye1_skip_rt() || ib_skip_rt(1) || post_reuse(st.rt.ncolor ? st.rt.color[0] : st.rt.depth, 1)) break;
             snap_reason = "clear-depth"; snapshots_invalidate(NULL);
             if (ct_on() && st.rt.depth)
                 LOG("[ct] clear-depth %p d%d s%d sc %d %d %d %d\n", (void *)st.rt.depth, r->x[0] != 0, r->x[2] != 0, st.scissor[0][0],
@@ -10943,6 +11300,9 @@ static void exec_list(uint64_t handle, int depth) {
                 bool tw = vk_tex_twinned(d_), lay = d_ && vk_b_layered(d_->backend);
                 if (g_eye == 1 && (!tw || (g_mv_run && lay))) { st_skipped[1]++; break; }  // (stereo: shared; mv: eye 0 did both layers)
                 if (g_interp_replaying && g_eye == 0 && !tw && ib_shared_skip_on()) { ib_shared_skipped[2]++; break; }  // (in-between: the frame made it)
+                if (post_reuse(d_, 2)) break;
+                NvnTexture *s_ = r->op == CMD_COPY_BUFFER_TO_TEXTURE ? NULL : (NvnTexture *)(uintptr_t)t[0].tex;
+                post_copy(s_, d_), post_read(s_, true), post_write(d_, false);
                 if (g_eye == 0 && g_mv_run && tw && !lay) mv_need_eye1 = true;  // (a twin without an eye-1 layer: eye 1 copies)
             }
             if (r->op == CMD_COPY_TEXTURE_TO_TEXTURE && g_eye == 0 && st_hud_alpha && g_hud_ok && g_hud_win &&
@@ -11274,6 +11634,7 @@ static void stereo_execute(uint64_t handle) {
     uint32_t q = g_interp_replaying ? ~0u : st_ts_begin(), rpm[3], ivm = iv_rp;
     if (g_interp_replaying) interp_replay_mark(rpm);
     exec_list(handle, 0);
+    if (pf.n && !pf.drawn) post_make("the list ended");
     pclr_flush_all();  // (LARECOMP_VR_CLEAR_DEFER: nothing waits past a list run)
     vk_end_pass();
     st_ts_end(q, 0);

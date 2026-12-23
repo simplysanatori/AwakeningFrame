@@ -431,6 +431,7 @@ static uint32_t rp_draw, rp_cb;
 static int32_t rp_cur = -1;  // the replayed draw's record (-1: not found: guest memory as it is)
 static uint64_t st_replay_misses, st_replay_draws, st_replay_cb_miss;
 
+static uint32_t log_at;  // the draw being logged (cur->draws)
 void interp_draw(uint64_t key, bool depth_only) {
     if (g_interp_replaying) {
         st_replay_draws++;
@@ -443,12 +444,38 @@ void interp_draw(uint64_t key, bool depth_only) {
     }
     if (!frame_open) return;  // (a list run outside a frame: nothing to track)
     GROW(cur->draws, cur->ndraws, cur->cap_draws, 1024);
+    log_at = cur->ndraws;
     DrawRec *d = &cur->draws[cur->ndraws++];
     d->key = key;
     d->occ = next_occ(key);
     d->depth_only = depth_only;
     d->first_cb = cur->ncbs;
     d->ncb = 0;
+}
+
+InterpAt interp_at(void) {
+    if (g_interp_replaying) return (InterpAt){rp_cur, rp_cb};
+    return (InterpAt){frame_open && cur->ndraws ? (int32_t)log_at : -1, 0};
+}
+void interp_at_set(InterpAt a, bool again) {
+    if (g_interp_replaying) {
+        rp_cur = a.draw >= 0 && (uint32_t)a.draw < rsrc()->ndraws ? a.draw : -1;
+        rp_cb = again && rp_cur >= 0 ? rsrc()->draws[rp_cur].first_cb : a.cb;
+        return;
+    }
+    if (!frame_open || a.draw < 0 || (uint32_t)a.draw >= cur->ndraws) return;
+    DrawRec *d = &cur->draws[a.draw];
+    if (again) d->first_cb = cur->ncbs, d->ncb = 0;
+    else if (d->first_cb + d->ncb != cur->ncbs) {  // (a draw's blocks lie together: the ones it has go behind the other draws')
+        uint32_t from = d->first_cb;
+        d->first_cb = cur->ncbs;
+        for (uint32_t i = 0; i < d->ncb; i++) {
+            GROW(cur->cbs, cur->ncbs, cur->cap_cbs, 4096);
+            cur->cbs[cur->ncbs] = cur->cbs[from + i];
+            cur->ncbs++;
+        }
+    }
+    log_at = (uint32_t)a.draw;
 }
 
 static int32_t last_cb = -1;  // the copy interp_cbuf logged last (-1: none)
@@ -473,7 +500,7 @@ const void *interp_cbuf(int stage, int k, int slot, const void *src, uint64_t si
         return c->blend >= 0 && (!rp_last || rp_blend) ? blend_bytes + c->blend : F->bytes + c->off;
     }
     if (!frame_open || !cur->ndraws) return src;
-    DrawRec *d = &cur->draws[cur->ndraws - 1];
+    DrawRec *d = &cur->draws[log_at < cur->ndraws ? log_at : cur->ndraws - 1];
     if (cur->nbytes + size > (256u << 20)) { cur->overflow = true; return src; }
     while (cur->nbytes + size > cur->cap_bytes) {
         cur->cap_bytes = cur->cap_bytes ? cur->cap_bytes * 2 : (8u << 20);
