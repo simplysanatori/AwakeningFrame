@@ -280,9 +280,9 @@ static VrIbCost cost_at(double refr, double per, int mode, bool fit, double G, d
     return (VrIbCost){at, ib * (G > 0 ? at / G : 1), cpu, ib_cpu};
 }
 
-// (LARECOMP_XR_INBETWEEN_HOLD30) whether a hold for them can be asked for: 90 Hz, the game set to 60
+// (LARECOMP_XR_INBETWEEN_HOLD30) whether a hold for them can be asked for: 90 Hz, the game set to 60, and images to draw them into
 static bool hold30_here(void) {
-    return cfg.hold30 && !cfg.old && atomic_load(&g_want) > 0 && fabsf(xr_display_hz() - 90) < 2 && fabsf(xr_refreshes_unheld() - 1.5f) < 0.05f;
+    return cfg.hold30 && !cfg.old && atomic_load(&g_want) > 0 && xr_ib_room() && fabsf(xr_display_hz() - 90) < 2 && fabsf(xr_refreshes_unheld() - 1.5f) < 0.05f;
 }
 
 // The player or a hold at 30 changed what a frame costs or how long it is shown: decided afresh, on the first half second of
