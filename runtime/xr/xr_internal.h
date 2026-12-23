@@ -101,6 +101,7 @@ typedef struct {
     bool rs_has[XR_RESHOW_MAX][2];    // acquired ([k][0] only when both eyes are layers of one image)
     bool rs_rel[XR_RESHOW_MAX];       // (XR thread) released: its submission is done, a layer may name it
     uint64_t rs_seq[XR_RESHOW_MAX];   // the submission drawing it
+    uint64_t rs_at[XR_RESHOW_MAX];    // plat_now_ns() when its views were located
     int64_t rs_wait[XR_RESHOW_MAX];   // (xr_ib_views) how much later than its time wait_ns made the in-between start
     uint64_t reads;                   // the last of those (they read its eye images): its own are released only once
                                       // the driver has it too (rec_submitted), so every read was submitted before
@@ -204,6 +205,7 @@ typedef struct {
         XrView views[XR_RESHOW_MAX][2];
         uint64_t wait_ns;
         int64_t late[XR_RESHOW_MAX];  // (XrSet.rs_wait)
+        uint64_t at[XR_RESHOW_MAX];   // (XrSet.rs_at)
     } ib;
     uint64_t set_serial;
     // (LARECOMP_XR_BFI) a lit refresh's display time: the lit ones are a whole number of pairs of periods from it, and a

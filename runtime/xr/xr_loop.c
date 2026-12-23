@@ -508,6 +508,19 @@ static bool bfi_step(XrTime t, int64_t per, bool *first) {
     return false;
 }
 
+// (xr_own_images_take; mu) the refreshes that showed eye images, those showing ones drawn for them, and the time from
+// where the images' views were located to the display: its sum and the sum of its squares (ms)
+static struct { uint64_t all, own; double sum, sq; } g_own;
+uint64_t xr_own_images_take(uint64_t *all, double *ahead_ms, double *spread_ms) {
+    pthread_mutex_lock(&g_xr.mu);
+    double n = g_own.all ? (double)g_own.all : 1, m = g_own.sum / n;
+    uint64_t own = g_own.own;
+    *all = g_own.all, *ahead_ms = m, *spread_ms = sqrt(fmax(0, g_own.sq / n - m * m));
+    memset(&g_own, 0, sizeof g_own);
+    pthread_mutex_unlock(&g_xr.mu);
+    return own;
+}
+
 // LARECOMP_XR_BFI_DARK=black|none: what a dark refresh shows in the eyes' place. black (default): a projection layer
 // with the black image (xr_pointer.c xr_black_chain), so every refresh has one; none: no projection layer (as up to
 // 2026-11-20; the headset showed flashing and jumping with it, cause unproven). Read once.
@@ -582,6 +595,15 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
                 st.rs_fresh++;
             } else if (!new_set && mode >= XR_REPROJ_ROT) {
                 st.rs_none++;
+            }
+            {   // (drawn for this refresh: its views were located for within half a period of its display time)
+                XrTime t = fs->predictedDisplayTime, for_t = k ? s->grid0 + k * s->period : views == fresh ? t : s->vtime;
+                int64_t per = atomic_load(&g_xr.grid_period), d = t > for_t ? t - for_t : for_t - t;
+                uint64_t at = k ? s->rs_at[k - 1] : s->latch_ns;
+                double ahead = at && views != fresh ? (double)((int64_t)xr_plat_time(t) - (int64_t)at) / 1e6 : 0;
+                pthread_mutex_lock(&g_xr.mu);
+                g_own.all++, g_own.own += for_t && 2 * d < per, g_own.sum += ahead, g_own.sq += ahead * ahead;
+                pthread_mutex_unlock(&g_xr.mu);
             }
             if (s->exec_eyes && views == s->views) {
                 if (xr_layer_matches_render(s)) st.pose_ok++;

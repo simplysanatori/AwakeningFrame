@@ -178,6 +178,9 @@ void xr_set_grid(int mode);
 int xr_ib_due(int64_t times[4], uint64_t *latch_ns, bool *own_hidden);
 float xr_refreshes_avg(void);  // refreshes a game frame is shown for, on average (2 at 120 Hz, 1.5 at 90 with the game at 60)
 uint64_t xr_plat_time(int64_t t);  // an XrTime on plat_now_ns's clock
+// The refreshes that showed eye images since the last call (*all; returned: those whose images were drawn for that very
+// refresh), and how long before their display their views were located: the mean and its rms spread (ms)
+uint64_t xr_own_images_take(uint64_t *all, double *ahead_ms, double *spread_ms);
 uint64_t xr_ib_fell(void);  // so far: refreshes whose drawn image (re-shown or in-between) was not finished in time
 // The views for refresh k (1..3) of that set, from one xrLocateViews at times[k] in its space, as a latch of their own
 // (*id: xr_latch_gaze).
