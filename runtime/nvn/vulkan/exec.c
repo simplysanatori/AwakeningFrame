@@ -2130,7 +2130,7 @@ static void begin_pass(void) {
         for (int i = 0; i < st.rt.ncolor && per_eye; i++) {
             NvnTexture *t = st.rt.color[i];
             if (!t || !ca[i].imageView) continue;
-            per_eye = vk_tex_twinned(t) && ((TexBackend *)t->backend)->scalable;
+            per_eye = vk_tex_twinned(t) && ((TexBackend *)t->backend)->scalable && !renderer_texture_presented(t);  // (never the UI's)
             if (!fb) fb = t->backend;
         }
         if (per_eye && (has_d || has_s)) per_eye = vk_tex_twinned(st.rt.depth) && ((TexBackend *)st.rt.depth->backend)->scalable;
