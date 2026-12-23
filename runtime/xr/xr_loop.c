@@ -38,6 +38,9 @@ static struct {  // (XR thread; the presenting thread's fields under g_xr.mu)
     // (xr_release_completed); rs_ahead: the drawn images found finished 2 or more, 1, 0 refreshes before the one
     // they are for, or after it
     uint64_t rs_drawn, rs_none, rs_fresh, rs_past, rs_fell, first_on, first_late, first_early, held, rs_ahead[4];
+    // refreshes that showed a set again where its later refreshes are drawn for (redraws, in-betweens): all of them, with
+    // the image drawn for that very refresh, and with an older drawn one (the rest: the set's own once more)
+    uint64_t rep, rep_own, rep_old;
     // (LARECOMP_XR_BFI) refreshes lit and dark; sets lit on the refresh their poses were located for, later (late: the
     // first lit refresh after it), replaced before they were lit; lit refreshes with no new set: left dark (a flash
     // skipped), the set before lit again (the late test, and a second in a row: a stall); flashes 1, 2, 3, 4, 5+ refreshes
@@ -577,14 +580,18 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
             // set is late) the last one stays
             const XrView *views = s->views;
             const XrChain *ch[2] = {&g_xr.eyes[s->pair][0], &g_xr.eyes[s->pair][1]};
-            int k = 0;
-            if (s->grid0 && s->period > 0 && s->rs_n) {
+            int k = 0, due = 0;  // (due: the set's refresh this is)
+            if (s->grid0 && s->period > 0) {
                 int64_t d = fs->predictedDisplayTime - s->grid0;
-                k = d <= 0 ? 0 : (int)((d + s->period / 2) / s->period);
+                due = d <= 0 ? 0 : (int)((d + s->period / 2) / s->period);
+            }
+            if (s->rs_n) {
+                k = due;
                 if (k > s->rs_n) k = s->rs_n, st.rs_past++;
                 if (k > 0 && s->rs_ok[k - 1] && !s->rs_rel[k - 1]) st.rs_fell++, atomic_fetch_add(&g_xr.rs_fell, 1);  // (its submission not done yet)
                 while (k > 0 && !(s->rs_ok[k - 1] && s->rs_rel[k - 1])) k--;
             }
+            if (!new_set && s->refreshes) st.rep++, st.rep_own += k && k == due, st.rep_old += k && k != due;
             XrView fresh[2];
             int mode = xr_reproj_mode();
             if (k) {
@@ -727,6 +734,20 @@ static void log_stats(double secs) {
         st.firsts ? st.lat_sum_ns / 1e6 / st.firsts : 0.0, st.firsts ? st.vt_err_sum_ns / 1e6 / st.firsts : 0.0, st.vt_err_max_ns / 1e6,
         g_xr.predict ? "measured" : "vsync", atomic_load(&g_xr.lat_ns) / 1e6, st.end_n ? st.end_sum_ns / 1e6 / st.end_n : 0.0,
         st.end_max_ns / 1e6, (unsigned long long)st.end_slow, (unsigned long long)st.lock_slow);
+    // (always said: an in-between that is missing shows only as doubled edges when the head turns)
+    if (st.rep)
+        LOG("[xr] repeated refreshes: %llu, %llu of them (%.0f%%) with a picture of their own, %llu with an older in-between, %llu with "
+            "the set's again; %d swapchains\n", (unsigned long long)st.rep, (unsigned long long)st.rep_own, 100.0 * st.rep_own / st.rep,
+            (unsigned long long)st.rep_old, (unsigned long long)(st.rep - st.rep_own - st.rep_old), atomic_load(&g_xr.chains));
+    uint32_t refused = atomic_exchange(&g_xr.rs_refused, 0);
+    if (refused) {
+        int limit;
+        double again;
+        xr_chains_limit(&limit, &again);
+        LOG("[xr] IN-BETWEEN PICTURES MISSING: the runtime refuses more swapchains (%s, %d there now); %u pictures were not drawn, and "
+            "their refreshes repeat the one before. Asking again in %.0f s\n", limit ? "XR_ERROR_LIMIT_REACHED" : "the error is above",
+            atomic_load(&g_xr.chains), refused, again);
+    }
     if (st.rs_drawn + st.rs_none + st.rs_fresh)
         LOG("[xr] re-shown refreshes: %llu with images drawn for their pose (%llu of them past the last drawn for: the next "
             "set late; %llu an older one: the image for theirs not finished), %llu with the set's own (none drawn: skipped; or "

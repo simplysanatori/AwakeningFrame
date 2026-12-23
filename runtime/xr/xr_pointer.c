@@ -194,12 +194,7 @@ fail:
 void xr_pointer_destroy(void) {
     XrChain *cs[] = {&P.beam, &P.dot, &g_black};
     g_black_ok = false;
-    for (int k = 0; k < 3; k++) {
-        XrChain *c = cs[k];
-        for (uint32_t i = 0; i < c->count; i++) if (c->view[i]) vkDestroyImageView(g_xr.vdev, c->view[i], NULL);
-        if (c->sc) { vk_queue_lock(); XR_RT(p_xrDestroySwapchain(c->sc)); vk_queue_unlock(); }
-        memset(c, 0, sizeof *c);
-    }
+    for (int k = 0; k < 3; k++) xr_chain_destroy(cs[k]);
     P.ready = false;
 }
 

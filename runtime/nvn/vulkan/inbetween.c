@@ -429,6 +429,9 @@ static void frame_inbetweens(void) {
     int n = xr_ib_due(times, &latch, &hidden);  // (refresh k of times gets in-between k, 1 .. n - 1)
     float hz = xr_display_hz();
     S.per = hz > 0 ? 1000.0 / hz : 1000.0 / 120, S.refr = fmaxf(1, xr_refreshes_avg());
+    // (the runtime refused their swapchains: a frame has its own images only, and nothing is drawn, held or made smaller
+    // for more until it is time to ask again)
+    if (atomic_load(&g_want) > 0 && !xr_ib_room()) S.refr = 1;
     bool made = S.engaged;  // (the rule's decision applies from the next frame: this one was logged, or not, by the last)
     rule();
     if (!made) return;
@@ -445,23 +448,27 @@ static void frame_inbetweens(void) {
     uint64_t frame = renderer_exec_frame();  // (this present's game frame)
     double cpu = 0, own = 0, wait = 0;
     int got = 0;
+    bool room[4] = {false};  // (both eyes have an image to draw into)
     interp_replay_last(true);
     int64_t lead = (int64_t)((cfg.lead_ms ? cfg.lead_ms : S.lead_ms) * 1e6);
     // (the images first, before the waits: acquiring takes the queue's lock, which the XR thread's frame end holds while
     // the runtime waits for the GPU)
     {
         uint64_t t0 = plat_now_ns();
-        for (int k = 1; k < n; k++)
+        for (int k = 1; k < n; k++) {
+            room[k] = true;
             for (int e = 0; e < 2; e++) {
                 VkImage i;
                 VkImageView v;
                 VkFormat f;
                 VkExtent2D x;
-                g_k = k, ib_target(e, &i, &v, &f, &x);
+                g_k = k, room[k] = room[k] && ib_target(e, &i, &v, &f, &x);
             }
+        }
         wait += (plat_now_ns() - t0) / 1e6;
     }
     for (int k = 1; k < n; k++) {
+        if (!room[k]) continue;  // (no swapchain: nobody would see it)
         // (mode 1: as long after the set's latch as its refresh is after the set's first; 2: L before its display)
         uint64_t at = hidden ? xr_plat_time(times[k] - lead) : latch + (uint64_t)k * (uint64_t)per, t0 = plat_now_ns();
         if (t0 > at + (hidden ? 1000000 : (uint64_t)per / 2)) st.late++, S.w_late++;  // (located later: predicted less far ahead)

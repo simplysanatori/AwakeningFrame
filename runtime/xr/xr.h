@@ -187,6 +187,9 @@ uint64_t xr_ib_fell(void);  // so far: refreshes whose drawn image (re-shown or 
 bool xr_ib_views(int k, XrEyeView out[2], uint64_t *id);
 // Eye `eye`'s image for refresh k of that set (the re-shown refreshes' swapchains).
 bool xr_ib_target(int k, int eye, XrEyeTarget *out);
+// Whether the runtime gives them swapchains at all: false after it refused, until it is time to ask again (each call that
+// says false counts for the [xr] log line that tells).
+bool xr_ib_room(void);
 // Both eyes of refresh k are recorded into submission `seq`, drawn into the top left w x h of their images: they go to
 // the set, pending or shown, and are shown as xr_reshow_ready's are. False: the set was replaced meanwhile, or an eye is
 // missing or w is 0 (nothing drawn): the images went back unused.

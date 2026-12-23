@@ -25,6 +25,7 @@
 #include <openxr/openxr_platform.h>
 
 #include "xr.h"
+#include "xr_chain_plan.h"
 
 #define XR_FUNCS(F)                                                                                                   \
     F(xrDestroyInstance) F(xrGetInstanceProperties) F(xrGetSystem) F(xrGetSystemProperties) F(xrPollEvent)            \
@@ -159,6 +160,8 @@ typedef struct {
     XrChain hud[XR_PAIRS], eyes[XR_PAIRS][2];  // [pair], [pair][eye]
     int pairs;                                 // (presenting thread) 2, or 3 once xr_pair_third made it
     XrChain rs[XR_PAIRS][XR_RESHOW_MAX][2];  // [pair][k][eye]: the re-shown refreshes' images (LARECOMP_XR_REPROJ), made on first use
+    _Atomic int chains;                      // swapchains there are now (the log's; xr_vk.c counts)
+    _Atomic uint32_t rs_refused;             // times those images were wanted and the runtime gave no swapchain for them (log_stats takes it)
     XrViewConfigurationView vcv[2];
     // the set hand-off (mu / cv)
     pthread_mutex_t mu;
@@ -228,10 +231,14 @@ void xr_session_destroy(void);
 // xr_vk.c
 void xr_drain_gpu(const char *before);
 bool xr_chains_create(uint32_t hud_w, uint32_t hud_h);
-bool xr_pair_third(void);  // (presenting thread, between sets) the third pair, made at the first call; false: not to be had
+bool xr_pair_third(void);  // (presenting thread, between sets) the third pair, made at the first call; false: not to be had now
 void xr_chains_destroy(void);
 bool xr_chain_create(XrChain *c, const char *what, uint32_t w, uint32_t h);  // (sRGB viewed as UNORM, one mip)
 bool xr_chain_create_layers(XrChain *c, const char *what, uint32_t w, uint32_t h, uint32_t layers);
+void xr_chain_destroy(XrChain *c);  // (or nothing, when there is none)
+// (the log) after a refusal: how many swapchains there were when the runtime said that is the limit (0: refused for another
+// reason, or not) and the seconds until it is asked again
+void xr_chains_limit(int *limit, double *again_s);
 bool xr_chain_acquire(XrChain *c, uint32_t *index);
 void xr_chain_release(XrChain *c);
 // xr_loop.c
