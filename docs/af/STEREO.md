@@ -397,12 +397,29 @@ counted with the average (1.5 refreshes at 90 Hz).
 
 At those rates two sets may wait for their refresh, not one (xr_loop.c `set_depth`). The game's vsyncs at 90 Hz come 22.2
 and 11.1 ms apart, and a set is held for its refresh, two after its vsync and later with a longer lead. With one waiting
-set, the set of a frame shown once was still held when the next frame's was done, a refresh after it: that frame's
-`xr_set_begin` waited for it. At a lead of 0 the in-between was still just in time; at a lead of 1 (a GPU that needs over
-11 ms after the vsync now and then) it came a refresh late, 62 of 63 on the desktop, against 1 of 228 with two waiting sets. Two waiting sets and the one shown need a third
-pair of swapchains (HUD, eyes, in-betweens), made the first time in-betweens are made at such a rate. If it can't be made, one
-set waits as at the other rates. When both waiting sets are due at the same refresh the older one is passed over
-(`passed over` in the `[xr]` 5 s line). At 120 Hz, at 90 Hz with the game at 30, and without in-betweens nothing changes.
+set, the set of a frame shown once was still held when the next frame's was done, a refresh after it, and that frame's
+`xr_set_begin` waited for it. At a lead of 0 it was submitted 11 ms after its vsync and its in-between was just on time. At
+a lead of 1 it was submitted 22 ms after it and nearly every in-between was drawn 11 ms after its time (the log's "late").
+On the desktop those were still finished for their refresh, but predicted 11 ms less far ahead than the set's own image,
+which is the jump described above. With two waiting sets all are predicted equally far ahead.
+
+The double image at 90 Hz with the game at 60, at the house with the recorded head track played forward and back, poses
+predicted from the head's velocity (`MOCK_XR_PREDICT=extrap`), the lead held at 1 or more, deg rms:
+
+| | off | one waiting set | two |
+|---|---|---|---|
+| poses, 6 windows | 0.37 to 0.52 | 0.33 to 0.39 | 0.29 to 0.31 |
+| pixels, forward / back | 0.26 / 1.06 | 0.18 / 0.74 | 0.15 / 0.65 |
+
+At the lead the desktop comes to by itself (-1 or 0) both give 0.16: there the wait made no difference, and the lead
+matters more than the second set. With `tools/xrmock/headpose.py`'s made-up track (turns to 120 degrees a second) at a
+lead of 1 it goes the other way, 1.55 with one and 1.8 with two: that head turns so hard that 11 ms less prediction is worth
+more than an equal one. With the mock's own poses (no prediction error) both are near 0 where no refresh is lost.
+
+Two waiting sets and the one shown need a third pair of swapchains (HUD, eyes, in-betweens), made the first time
+in-betweens are made at such a rate: at 1680 x 1760 about 170 MB. If it can't be made, one set waits as at the other rates.
+When both waiting sets are due at the same refresh the older one is passed over (`passed over` in the `[xr]` 5 s line).
+At 120 Hz, at 90 Hz with the game at 30, and without in-betweens one set waits.
 
 How far ahead the views are located is the lead: the refresh the sets are finished for, counted from their vsync
 (xr_loop.c `lead_note`). While in-betweens are made it is the latest one the sets and in-betweens of the last two

@@ -144,8 +144,8 @@ float xr_display_hz(void) { return g_xr.display_hz; }
 // for frames shown an uneven number of refreshes. At 90 Hz with the game at 60 the vsyncs come two and one refreshes
 // apart, and a set is held for its refresh, two after its vsync and later with a longer lead. So the set of a frame shown
 // once is still held when the next frame's is done, and that one's xr_set_begin waited for it. On the desktop: at a lead of
-// 0 for 8 ms, submitted 11 ms after its vsync and its in-between just in time; at a lead of 1 for 12 ms, submitted 22 ms
-// after it, and 62 of 63 in-betweens a refresh late (docs/af/STEREO.md)
+// 0 it was submitted 11 ms after its vsync, its in-between just on time; at a lead of 1, 22 ms after it, and the in-between
+// drawn 11 ms after its time, so predicted 11 ms less far ahead than the set's own image (docs/af/STEREO.md)
 static int set_depth(void) { return atomic_load(&g_xr.grid) > 0 && atomic_load(&g_uneven) && !xr_bfi_armed() && xr_pair_third() ? XR_QUEUE : 1; }
 bool xr_set_begin(uint64_t timeout_ns, uint32_t *hud_index) {
     if (!xr_active() || g_xr.in_set) return false;
