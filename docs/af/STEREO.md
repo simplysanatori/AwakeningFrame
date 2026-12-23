@@ -458,6 +458,42 @@ it used was freed, the game thread is two frames on, its render scale's allocati
 is under way. With the 30 FPS hold at 120 Hz (four refreshes), and while Black Frame Insertion is armed, `2` makes the
 in-betweens of `1`.
 
+**Menus and changes.** A frame with no new picture of the world (the pause menu, a load) counts neither for nor against. In the
+session of 2026-12-22 they stepped aside in Mabe Village at 90 Hz with the game at 60, the player went to 30, and in the
+8 s before a menu they never came back: the area was noted, which takes four half seconds (4 s at 30) under 95%, and one in-between
+was taken for 1.17 of a frame. The `they fit here again` 7 s later was judged on the menu's light frames. So after a change of the
+display's rate, the game's rate, Table Edge, Surroundings or the In-between Frames row the first half second of the world decides
+alone (`[inbetween] decided afresh after 0.55 s, 18 frames: made; ...`), with the holds and the noted areas forgotten.
+`LARECOMP_XR_INBETWEEN_RULE=old` judges as before.
+
+**What one costs.** Its GPU time is divided by the in-betweens it is the time of: those drawn, counted when their timestamps are
+read, a few frames later. Before, it was divided by those that went to a set. In that session the runtime had refused the
+third pair's images and every third one was drawn for nothing, so the ratio read 1.18, 1.49 and 1.16; the 120 Hz session of the same day,
+where nothing was refused, had 0.93 and the bench 0.82 to 0.88. Whether SteamVR's compositor runs inside some of them on the
+Frame, which their timestamps can't tell, is not known: the `[gpuclk]` line below has the numbers for it.
+
+**The game held at 30.** Where the pacer holds the game at 30 at a rate that gives 60, or the FPS target does (`pace_held_30`), a
+frame is shown for four refreshes at 120 Hz and three at 90, and the in-betweens, the budget and the cadence follow
+(`[xr] the game held at 30 fps: 4 refreshes a frame`, `at 60 fps again`). It used to count as 60: one in-between, then two
+refreshes with an older picture. The pacer is not told, its budgets stay those of 60. Both rates decide afresh and keep their own
+noted areas. When a hold ends, in-betweens that don't fit at 60 are left out at once, by what they cost at 30, and one
+whose refresh is now the next frame's is not drawn. `LARECOMP_XR_HOLD_CADENCE=0`: a hold counts as 60 again.
+
+**Held at 30 for them** (`LARECOMP_XR_INBETWEEN_HOLD30=1`, off). At 90 Hz with the game set to 60, where they don't fit at 60 but do
+at 30, the game is held at 30 (`pace_xr_ib_hold`), three refreshes a frame with a picture each, and goes back to 60 where they
+take at most 85% of the time there. It gains little. A frame at 60 has 16.7 ms for itself and half an in-between, at 30 it has 33.3 for itself and
+two, and the compositor takes 1.5 ms a refresh of both. The heaviest frame that fits:
+
+| one in-between costs | at 60 | at 30 |
+|---|---|---|
+| 0.7 of a frame | 10.7 ms | 12.0 ms |
+| 0.85 | 10.1 ms | 10.7 ms |
+| a whole frame | 9.6 ms | 9.6 ms |
+
+Changes are few (`vr_fit.h` `vr_hold_next`): four half seconds in a row for either, 10 s at 30 at least (doubled, up to a minute, when it
+follows a return within half a minute), and in one area neither again within 20 s of the last time. Until in-betweens have been made
+once in a session one is taken for a whole frame, so a session that starts in a heavy place is not held.
+
 While logging, the ring and view culls of depth-only passes stay on (`ring_early`): a skipped draw's key is logged, so
 a replay's place in the log follows the frame's draws whichever of them its own views skip.
 
@@ -517,7 +553,10 @@ macOS and Android, both decide as above and as in PASSES.md. `LARECOMP_VR_FIT=0`
 
 The `[gpuclk]` line (every 5 s, or every `LARECOMP_GPU_CLOCK_LOG=<n>` game frames) has the clock's average, least and most, the most it may run
 at and the frames spent there, the eyes' width, the game frame's and its in-betweens' GPU time as measured and at the top
-clock, the in-betweens not finished for their refresh, and what a read of the clock took.
+clock, one in-between's time (the median, its ratio to the frame, the times a tenth are under and a tenth over), how many were drawn and how many of
+those for nothing, the in-betweens not finished for their refresh, and what a read of the clock took. One in-between repeats the
+same frame, so its times should lie close together. If a tenth are near 0.85 of the frame while the median or the top tenth are well over it, the
+compositor ran inside those, and the 1.5 ms a refresh kept for it is counted twice there.
 
 ## Swapchains (`runtime/xr/xr_vk.c`, `xr_chain_plan.h`)
 
@@ -656,7 +695,10 @@ refreshes) and the phase moves.
 | `LARECOMP_XR_INBETWEEN=0\|1\|2` | in-between frames (above; the VR tab's In-between Frames row, On = 1): off (default), the refreshes after a set's first, every refresh |
 | `LARECOMP_XR_INBETWEEN_LEAD_MS=<ms>` | with `2`: L fixed (default: adapted, above) |
 | `LARECOMP_XR_INBETWEEN_RESERVE_MS=<ms>` | the compositor's GPU time a refresh in the fit (1.5) |
-| `LARECOMP_XR_INBETWEEN_TEST_MS=<ms>[,<from>,<to>]` | a test: ms added to the game frame's and each in-between's measured GPU time (from present `from` to `to`): stepping aside and back |
+| `LARECOMP_XR_INBETWEEN_TEST_MS=<ms>[,<from>,<to>[,<share>]]` | a test: ms added to the game frame's measured GPU time and that share of it (1) to each in-between's (from present `from` to `to`): stepping aside and back |
+| `LARECOMP_XR_INBETWEEN_RULE=old` | in-betweens judged as before: menus count, nothing is decided afresh after a change (above) |
+| `LARECOMP_XR_INBETWEEN_HOLD30=1` | at 90 Hz with the game set to 60: the game held at 30 where they fit only there (off; above) |
+| `LARECOMP_XR_HOLD_CADENCE=0` | a hold at 30 counts as 60 for the refreshes a frame is shown for, as before (above) |
 | `LARECOMP_XR_INBETWEEN_LOG=1` | an `[inbetween]` line every 5 s: sets, in-betweens made, why none, late ones (drawn over half a refresh after their time), those not finished for their refresh, the share of refreshes that showed an image drawn for them, how long before its display an image's views were located (mean and rms spread), times, the fit, L, the replays' draws not found in the frame's log, the draws / clears / copies left out (shared targets). Without it, one `[inbetween] waiting: ...` line per area where they are wanted and have never fitted |
 | `LARECOMP_XR_INBETWEEN_SHARED=skip\|draw` | (default skip) an in-between's replay leaves out the draws, clears and copies whose targets are all shared (shadow map, bloom, HUD): their results from the frame are still there, as its compute results are; skipped draws still move the replay's cursor. `draw`: run them again |
 | `LARECOMP_XR_INBETWEEN_MOTION=0\|1` | moving things at each refresh's own time (above; off). With `LARECOMP_XR_INBETWEEN_LOG=1` a `[motion]` line every 5 s: the frames by their own images' time, buffers blended, still, jumped and without a partner, the time it took |
