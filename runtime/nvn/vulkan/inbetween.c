@@ -65,6 +65,7 @@
 #include "../interp.h"
 #include "../output_scale.h"
 #include "../vr_fit.h"
+#include "record.h"
 #include "stereo.h"
 #include "vk.h"
 #ifdef LARECOMP_HAVE_XR
@@ -151,6 +152,8 @@ static struct {
     // this window's (WIN game frames in one area): sums, and the render thread's times a frame (their median counts: a
     // stall, a level's load, is not what the area costs)
     int wn, wib, wimg;         // frames, frames with in-betweens made, those in-betweens
+    int w_read;                // the in-betweens w_ib_gpu is the time of
+    VrIbDrawn drawn;
     double w_gpu, w_ib_gpu, w_test;
     double w_cpu[WIN], w_ib_cpu[WIN];  // the render thread's CPU time: the frame's, one of its in-betweens'
     uint64_t cpu_mark, prev_ns;        // its CPU time and the clock at the end of the last frame's in-betweens
@@ -248,14 +251,16 @@ static void rule(void) {
         S.w_gpu += g, S.w_cpu[S.wn++] = c;
     }
     S.prev_gpu = gpu, S.have_prev = true;
-    double ib_done = interp_replay_gpu_take();  // (finished since the last frame: the in-betweens of a frame or two before)
-    S.w_ib_gpu += ib_done * top;
+    double ib_done = interp_replay_gpu_take();  // (read since the last frame: the in-betweens of a few frames before)
+    uint64_t seq = vk_pending_seq();
+    int ib_read = vr_ib_read(&S.drawn, seq > VK_SUBS + 1 ? seq - VK_SUBS - 1 : 0);
+    S.w_ib_gpu += ib_done * top, S.w_read += ib_read;
     uint64_t area = area_now(), fell_now = xr_ib_fell();
     S.area_frames = area == S.area ? S.area_frames + 1 : 0;
-    gpu_clock_note(output_scale_vr_width(), clk_game, ib_done, fell_now, S.area_frames);
+    gpu_clock_note(output_scale_vr_width(), clk_game, ib_done, ib_read, fell_now, S.area_frames);
     if (area != S.area) {  // (the window's frames were the area left: a window of the new one decides for it)
         S.area = area;
-        S.wn = S.wib = S.wimg = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
+        S.wn = S.wib = S.wimg = S.w_read = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
         return;
     }
     if (fit) {
@@ -264,7 +269,7 @@ static void rule(void) {
         if (level) S.level = level;
         S.settled = vr_settled(&S.settle, now / 1e9, level);
         if (!S.settled && atomic_load(&g_want) > 0) {  // (a load, or the first frames after it: they say nothing about the level)
-            S.wn = S.wib = S.wimg = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
+            S.wn = S.wib = S.wimg = S.w_read = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.over = S.under = 0, S.w_fell = fell_now;
             return;
         }
     }
@@ -278,10 +283,10 @@ static void rule(void) {
     bool unfinished = S.engaged && now - S.back_at > 1500000000ull && tried >= fmax(3, fmin(WIN / 4, 0.5 * nib * n)) &&
                       fell_now - S.w_fell > (uint64_t)tried / 2;
     double ib_gpu, ib_cpu;  // (one in-between)
-    if (S.engaged && S.wimg > 0 && S.wimg >= 0.5 * nib * S.wn) {
+    if (S.engaged && S.w_read > 0 && S.w_read >= 0.5 * nib * S.wn && S.wib > 0) {
         // (the test's time stands for a heavier frame, which each in-between repeats; the ratios are averaged so that
         // one slow window, a stall, does not keep them out of an area afterwards)
-        ib_gpu = S.w_ib_gpu / S.wimg + S.w_test / n, ib_cpu = median(S.w_ib_cpu, S.wib);
+        ib_gpu = S.w_ib_gpu / S.w_read + S.w_test / n, ib_cpu = median(S.w_ib_cpu, S.wib);
         if (gpu_f > 0.5) S.ratio_gpu = 0.75 * S.ratio_gpu + 0.25 * ib_gpu / gpu_f;
         if (cpu_f > 0.2) S.ratio_cpu = 0.75 * S.ratio_cpu + 0.25 * ib_cpu / cpu_f;
     } else ib_gpu = S.ratio_gpu * gpu_f, ib_cpu = S.ratio_cpu * cpu_f;
@@ -370,7 +375,7 @@ static void rule(void) {
         memset(&st, 0, sizeof st);
         fell_log = fell_now;
     }
-    S.wn = S.wib = S.wimg = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.w_fell = fell_now;
+    S.wn = S.wib = S.wimg = S.w_read = S.w_gone = S.w_late = 0, S.w_gpu = S.w_ib_gpu = S.w_test = 0, S.w_fell = fell_now;
 }
 
 // (device.c, VR dynamic resolution) the game frame's GPU budget: while in-betweens are made each image of the frame
@@ -495,13 +500,16 @@ static void frame_inbetweens(void) {
         extern void ib_motion(int k, int n, uint64_t frame, bool (*eye_target)(int, VkImage *, VkImageView *, VkFormat *, VkExtent2D *));
         ib_motion(k, n, frame, ib_target);  // (LARECOMP_XR_INBETWEEN_MOTION: the time its moving things are drawn at)
         int drawn = stereo_inbetween(ib_target, &seq, filled);
+        vr_ib_drew(&S.drawn, seq);  // (the GPU's work whatever becomes of it)
         st.stale += g_cam_stale != stale;  // (a camera changed since the replay's latch: the game's own drawn there)
         renderer_set_scale(sx, sy);
         stereo_replay_views_off();
         interp_replay_unlock();
         cpu += (plat_now_ns() - t1) / 1e6, own += (plat_thread_cpu_ns() - c1) / 1e6;
         // (both eyes drawn, or what was acquired goes back: a size of 0)
-        if (xr_ib_ready(k, seq, drawn == 3 ? g_ext.width : 0, g_ext.height)) st.made++, got++;
+        bool used = xr_ib_ready(k, seq, drawn == 3 ? g_ext.width : 0, g_ext.height);
+        gpu_clock_drew(used);
+        if (used) st.made++, got++;
         else if (drawn != 3) st.failed++;
         else st.gone++, S.w_gone++;
     }

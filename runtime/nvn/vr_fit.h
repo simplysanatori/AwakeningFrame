@@ -100,3 +100,19 @@ static inline double vr_ib_frame_ms(double G, double p, double img, double least
 // over or more counts twice (a second in all), less once (two seconds: a corner of the area that is a little too heavy).
 #define VR_IB_OVER 4
 static inline int vr_ib_over(int over, double ratio) { return ratio > 1.05 ? over + 2 : ratio > 1 ? over + 1 : 0; }
+
+// ---- one in-between's GPU time. Its timestamps are read VK_SUBS submissions later, a few frames, so the time read in a half second
+// is not that of the in-betweens made in it, nor of those that went to a set alone: one drawn for a set already replaced, or that
+// the runtime had no image for, took the GPU as long. So they are counted when their time is read, whatever became of them.
+// (A headset session at 90 Hz had one in-between at 1.18, 1.49 and 1.16 times a frame, a third of them drawn for nothing; 0.85 on
+// the bench, where none was.)
+typedef struct { uint64_t seq[64]; unsigned in, out; } VrIbDrawn;
+static inline void vr_ib_drew(VrIbDrawn *d, uint64_t seq) {  // (seq: its last submission)
+    if (d->in - d->out == 64) d->out++;
+    d->seq[d->in++ % 64] = seq;
+}
+static inline int vr_ib_read(VrIbDrawn *d, uint64_t upto) {  // how many had their times read since the last call: those up to `upto`
+    int n = 0;
+    while (d->out != d->in && d->seq[d->out % 64] <= upto) d->out++, n++;
+    return n;
+}

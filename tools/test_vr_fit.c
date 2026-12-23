@@ -100,6 +100,23 @@ int main(void) {
     for (o = k = 0; o < VR_IB_OVER;) o = vr_ib_over(o, 1.02), k++;
     check(k == 4 && vr_ib_over(3, 0.99) == 0, "a little over: after two, and one half second that fits starts it over");
 
+    // one in-between's GPU time: every third drawn for nothing (the runtime had no image for it), its times read 24 submissions on
+    VrIbDrawn d = {0};
+    double sum = 0;
+    int used = 0, read = 0;
+    uint64_t seq = 100;
+    double times[2000];
+    for (int f = 0, k = 0, g = 0; f < 600; f++) {
+        seq += 5;
+        for (; g < k && d.seq[g % 64] + 24 <= seq && g < (int)d.in; g++) sum += times[g];  // (read)
+        read += vr_ib_read(&d, seq - 24);
+        if (f % 2) times[k] = 8.5, vr_ib_drew(&d, ++seq), used += k++ % 3 != 2;
+    }
+    check(fabs(sum / read - 8.5) < 0.01 && sum / used > 12, "its time by the ones it is the time of: 8.5 ms (by the ones used: over 12)");
+    VrIbDrawn full = {0};
+    for (uint64_t i = 1; i <= 200; i++) vr_ib_drew(&full, i);
+    check(vr_ib_read(&full, 200) == 64 && vr_ib_read(&full, 500) == 0, "more waiting than there is room for: the oldest forgotten");
+
     printf("%s\n", failed ? "FAILED" : "all passed");
     return failed != 0;
 }
