@@ -36,7 +36,8 @@ static struct {
     int delay;         // LARECOMP_VR_BACKDROP_DELAY: new eye outputs between asking for the wide culling and the capture frame, at most
     int tail;          // LARECOMP_VR_BACKDROP_TAIL: new eye outputs after it, at most, for the wide culling's draws to leave the game's lists
     float settle;      // LARECOMP_VR_BACKDROP_SETTLE: seconds after a level change, a warp or a blink before a capture
-    float jump;        // a cell whose corners' distances from the capture's eye differ more than this share is left out
+    float jump;        // a cell whose corners' distances from the capture's eye differ more than this share has no one surface
+    bool holes;        // LARECOMP_VR_BACKDROP_HOLES=1: such a cell, or one at the end of the world, is left out
     bool log;
     int edge;          // LARECOMP_VR_SCENE_EDGE: 1 (off by default) the void past the drawn world takes the colour next to it, fading out
     float edge_reach;  // LARECOMP_VR_SCENE_EDGE_REACH: how far the colour reaches, share of the eye's height (0.18)
@@ -56,6 +57,7 @@ static void cfg_init(void) {
     cfg.tail = (int)envf("LARECOMP_VR_BACKDROP_TAIL", 60);
     cfg.settle = envf("LARECOMP_VR_BACKDROP_SETTLE", 2.5f);
     cfg.jump = envf("LARECOMP_VR_BACKDROP_JUMP", 0.08f);
+    cfg.holes = envf("LARECOMP_VR_BACKDROP_HOLES", 0) != 0;
     cfg.log = getenv("LARECOMP_VR_BACKDROP_LOG") != NULL;
     cfg.edge = (int)envf("LARECOMP_VR_SCENE_EDGE", 0);
     cfg.edge_reach = envf("LARECOMP_VR_SCENE_EDGE_REACH", 0.18f);
@@ -70,7 +72,7 @@ static void cfg_init(void) {
     "  vec4 cz;    // the capture's depth range: zn, zf - zn, depth in -1..1, the cell jump share\n"                    \
     "  vec4 ce;    // the capture's eye (world); the images' row order: 1 rows upward (row 0 is NDC y -1), -1 downward\n" \
     "  vec4 sz;    // this eye's filled size w h (pixels), the filled part x, y of its scene depth\n"                  \
-    "  vec4 cdp;   // the filled part x, y of the capture's depth\n"                                                   \
+    "  vec4 cdp;   // the filled part x, y of the capture's depth; 1: the cells without one surface drawn too\n" \
     "} u;\n"
 
 static const char *vs_src =
@@ -79,20 +81,26 @@ static const char *vs_src =
     "layout(location = 0) out vec2 v_uv;\n"
     // a grid point (0..1 over the capture's view) -> world; 1e30: no geometry. The depth image has its own size and its
     // own filled part, not the colour's (the last column and row: the texel inside it)
+    "vec3 at(vec2 g, float z) {\n"
+    "  vec4 w = u.inv * vec4(g.x * 2.0 - 1.0, (g.y * 2.0 - 1.0) * u.ce.w, z, 1.0);\n"
+    "  return w.xyz / w.w;\n"
+    "}\n"
     "vec3 world(vec2 g) {\n"
     "  float d = textureLod(cd, min(g * u.cdp.xy, u.cdp.xy - 0.5 / vec2(textureSize(cd, 0))), 0.0).r;\n"
     "  if (d >= 0.9999) return vec3(1e30);\n"
     "  float z = (d - u.cz.x) / u.cz.y;\n"
     "  if (u.cz.z > 0.5) z = z * 2.0 - 1.0;\n"
-    "  vec4 w = u.inv * vec4(g.x * 2.0 - 1.0, (g.y * 2.0 - 1.0) * u.ce.w, z, 1.0);\n"
-    "  return w.xyz / w.w;\n"
+    "  return at(g, z);\n"
     "}\n"
     "void main() {\n"
     "  const vec2 k[6] = vec2[6](vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(0, 1), vec2(1, 0), vec2(1, 1));\n"
     "  int cell = gl_VertexIndex / 6, nx = int(u.grid.x);\n"
     "  vec2 c0 = vec2(float(cell % nx), float(cell / nx));\n"
     "  vec2 g = (c0 + k[gl_VertexIndex % 6]) / u.grid.xy;\n"
-    // the cell's four corners: any without geometry, or far apart in distance from the capture's eye: leave the cell out
+    // the cell's four corners: any without geometry, or far apart in distance from the capture's eye: the cell has no one
+    // surface. It is stood up at its nearest corner's distance: a tree's outline stays whole and on the live tree's (at the
+    // farthest a second one looked out beside it), and what is void in the picture is black in it.
+    // LARECOMP_VR_BACKDROP_HOLES=1: left out
     "  float lo = 1e30, hi = 0.0;\n"
     "  vec3 me = vec3(0.0);\n"
     "  for (int i = 0; i < 4; i++) {\n"
@@ -103,7 +111,10 @@ static const char *vs_src =
     "    if (o == k[gl_VertexIndex % 6]) me = p;\n"
     "  }\n"
     "  v_uv = g * u.grid.zw;\n"
-    "  if (hi > 1e29 || hi > lo * (1.0 + u.cz.w)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }\n"
+    "  if (hi > 1e29 || hi > lo * (1.0 + u.cz.w)) {\n"
+    "    if (u.cdp.z < 0.5 || lo > 1e29) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }\n"
+    "    me = u.ce.xyz + normalize(at(g, 0.5) - u.ce.xyz) * lo;\n"
+    "  }\n"
     "  vec4 c = u.cur * vec4(me, 1.0);\n"
     "  gl_Position = vec4(c.x, c.y * u.ce.w, (c.z + c.w) * 0.5, c.w);\n"  // (into the output's rows, as the game drew them)
     "}\n";
@@ -525,7 +536,7 @@ static bool fill(const StereoEyePost *e, const Live *live) {
     // two mistakes cancel), and from any other pose mirrored: the fill slid against the table with every head movement
     u.ce[3] = renderer_origin_lower_left() ? 1.0f : -1.0f;
     u.sz[0] = (float)w, u.sz[1] = (float)h, u.sz[2] = live->ax, u.sz[3] = live->ay;
-    u.cdp[0] = cap.dax, u.cdp[1] = cap.day;
+    u.cdp[0] = cap.dax, u.cdp[1] = cap.day, u.cdp[2] = cfg.holes ? 0.0f : 1.0f;
     VkSpan s = vk_transient_copy(&u, sizeof u, 256);
     VkDescriptorSet set = vk_alloc_set(g.sl);
     VkSampler nearest = vk_default_sampler(false), lin = vk_default_sampler(true);
