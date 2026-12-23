@@ -3414,6 +3414,42 @@ static void alias_copy(CopyAlias *a, VkImageAspectFlags aspects, const char *why
     if (ct_on()) LOG("[ct] alias copy %p -> %p aspects %#x (%s)\n", (void *)a->src, (void *)a->dst, aspects, why);
 }
 
+typedef struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; } TexRefRec;
+// (LARECOMP_VR_COPY_LAZY) the scene's copy into the RGBA16F texture some dungeon effects read, made every frame (both eyes, full size)
+// and outdoors never read: it waits until something reads the destination, or writes the source, and is dropped when the source is
+// cleared whole (the next frame's start) or the destination written whole. Every read seen is in the copy's own frame
+// (LARECOMP_COPY_READERS); one after a drop would find an older picture: it is logged and ends this saving.
+static struct { TexRefRec s, d; uint64_t flags; NvnTexture *src, *dst, *lost; bool off; uint64_t made, dropped; } lazy;
+static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags);
+static void lazy_drop(void) {
+    lazy.lost = lazy.dst, lazy.src = lazy.dst = NULL, lazy.dropped++;
+    if (lazy.dropped % 3000 == 0) LOG("[diet] scene copies: %llu left out, %llu made when read\n", (unsigned long long)lazy.dropped, (unsigned long long)lazy.made);
+}
+static void lazy_make(void) {
+    TexRefRec s = lazy.s, d = lazy.d;
+    lazy.src = lazy.dst = lazy.lost = NULL, lazy.made++;
+    vk_end_pass();
+    st.rt_dirty = true;
+    int was = vk_eye_layer;
+    for (int l = 0; l < 2; l++) vk_eye_layer = l, copy_texture(&s, &d, lazy.flags);
+    vk_eye_layer = was;
+}
+static void lazy_read(NvnTexture *t) {
+    if (!t) return;
+    if (t == lazy.dst) { lazy_make(); return; }
+    if (t == lazy.lost && !lazy.off) {
+        lazy.off = true;
+        LOG("[diet] a scene copy that was left out has been read (frame %llu): they are all made from now on\n", (unsigned long long)renderer_exec_frame());
+    }
+}
+static void lazy_write(NvnTexture *t, bool whole) {
+    if (!t) return;
+    if (whole && t == lazy.lost) lazy.lost = NULL;
+    if (!lazy.dst || (t != lazy.src && t != lazy.dst)) return;
+    if (!whole) lazy_make();
+    else { bool d = t == lazy.dst; lazy_drop(); if (d) lazy.lost = NULL; }
+}
+
 // t is about to be written; full: the aspects of it the write overwrites whole (0: unknown / partial)
 static void alias_before_write(NvnTexture *t, VkImageAspectFlags full, const char *why) {
     if (!naliases || !t) return;
@@ -3489,8 +3525,10 @@ static bool alias_make(NvnTexture *src, NvnTexture *dst, TexBackend *s, TexBacke
 void vk_alias_texture_destroyed(NvnTexture *t) {
     vk_pclr_texture_destroyed(t);
     if (naliases) alias_before_write(t, 0, "freed");
+    if (t == lazy.src || t == lazy.dst) lazy.src = lazy.dst = NULL;
+    if (t == lazy.lost) lazy.lost = NULL;
 }
-void vk_alias_reset(void) { naliases = 0; }  // (reboot: every texture goes)
+void vk_alias_reset(void) { naliases = 0, lazy.src = lazy.dst = lazy.lost = NULL; }  // (reboot: every texture goes)
 
 // (renderer_stats, once per stats interval) copies made aliases / renamed / partly or fully copied later
 void vk_alias_stats(void) {
@@ -3506,6 +3544,7 @@ static int sc_mark;  // (this draw writes the snow's stencil marks: snow_cover_c
 
 // draws: attachments written (or a destination bound at all) end the aliases involved
 static void alias_draw_check(void) {
+    if (lazy.dst) for (int i = 0; i < st.rt.ncolor; i++) lazy_write(st.rt.color[i], false);
     if (!naliases) return;
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i]) alias_before_write(st.rt.color[i], 0, "color target");
@@ -3526,6 +3565,7 @@ static void resolve_feedback(Prog *pr) {
     for (int sg = 0; sg < 2; sg++)
         for (int i = 0; i < infos[sg]->ntex; i++) {
             NvnTexture *t = shader_texture_object(sg, &infos[sg]->tex[i]);
+            if (t == lazy.dst || t == lazy.lost) lazy_read(t);
             if (!is_attachment(t)) continue;
             bool have = false;
             for (int k = 0; k < nfeedback; k++) have |= feedback_tex[k] == t;
@@ -7280,6 +7320,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
     st_cs_stores = cp->si->uses_gmem_store;
     for (int i = 0; i < cp->si->ntex && npclr; i++) pclr_flush_tex(shader_texture_object(5, &cp->si->tex[i]));  // (CLEAR_DEFER)
+    for (int i = 0; i < cp->si->ntex && (lazy.dst || lazy.lost); i++) lazy_read(shader_texture_object(5, &cp->si->tex[i]));
     ring_split();  // (before anything of this dispatch is recorded)
     snap_apply(5, 0xFFFF);  // (overlap) every bound slot: the probe / copy decision per range, before gfast and the sets read the table
     vk_end_pass();
@@ -8476,10 +8517,53 @@ static bool seen_skip(int kind, int nc, int c, const NvnTexture *t) {
     sn.n[kind][skip]++;
     return skip;
 }
+// LARECOMP_VR_PREPASS=0 (a test, off): the eyes' full-size depth pre-pass is left out for every draw, not the ring draws alone.
+// The colour pass then draws in the game's order, its EQUAL tests LESS_OR_EQUAL with depth write as a ring draw's are: a pass over
+// the geometry less against what is shaded twice. The smaller eye passes keep their own.
+static bool g_pre_leq;  // this draw: in an eye's full-size colour pass, the pre-pass left out
+static bool prepass_off(void) {
+    static int off = -1;
+    if (off < 0) {
+        off = getenv("LARECOMP_VR_PREPASS") && atoi(getenv("LARECOMP_VR_PREPASS")) == 0;
+        if (off) LOG("[stereo] test: the eyes' full-size depth pre-pass is left out (LARECOMP_VR_PREPASS=0)\n");
+    }
+    return off && g_eye >= 0 && st.rt.depth && wx_scene_w && st.rt.depth->width == wx_scene_w && vk_tex_twinned(st.rt.depth);
+}
+// (LARECOMP_VR_WATER_LAZY) the game's 704 x 396 passes hold what is seen through water, drawn every frame outdoors whether water is
+// drawn or not. With no draw reading them for WATER_KEEP frames their draws are left out (the clears stay) until one does again: that
+// frame's water shows the cleared image, once: at the edge of the view, as a draw counts as seen a little before it is. Decided
+// once a frame, so an in-between leaves out what its frame did.
+#define WATER_KEEP 30
+static struct { uint64_t frame, read; bool skip; } wtr;
+static bool water_target(const NvnTexture *t) { return t && t->width == 704 && t->height == 396; }
+static bool water_skip(void) {
+    if (g_eye < 0) return false;
+    if (!g_interp_replaying) {
+        uint64_t f = renderer_exec_frame();
+        if (f != wtr.frame) {
+            bool was = wtr.skip;
+            wtr.frame = f, wtr.skip = vr_saving(VR_WATER_LAZY) && f > wtr.read + WATER_KEEP;
+            static int log = -1;
+            if (log < 0) log = getenv("LARECOMP_VR_WATER_LOG") != NULL;
+            if (log && was != wtr.skip) LOG("[diet] water's pass %s (frame %llu)\n", wtr.skip ? "left out" : "drawn", (unsigned long long)f);
+        }
+    }
+    return wtr.skip && water_target(st.rt.depth) && vk_tex_twinned(st.rt.depth);
+}
+// a draw into a larger target: does it read them? (after the draws nobody sees are left out: Mabe has water in its lists, out of view)
+static void water_note(const Prog *pr) {
+    if (g_eye < 0 || wtr.read == wtr.frame || water_target(st.rt.depth) || water_target(st.rt.ncolor ? st.rt.color[0] : NULL)) return;
+    for (int i = 0; i < pr->fi->ntex; i++) {
+        NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+        if (water_target(t) && t->backend && ((TexBackend *)t->backend)->gpu_owned) { wtr.read = wtr.frame; return; }
+    }
+}
 static bool ring_route_(CmdRec *r, bool indexed, int log);
 static bool ring_route(CmdRec *r, bool indexed) {  // true: skip this draw
     extern bool vr_ring_on(void);
     g_ring_leq = false;
+    g_pre_leq = st.rt.ncolor && prepass_off();
+    if (water_skip()) return true;
     static int log = -1;  // (vr_ring_on is read per draw: the VR tab's Surroundings row switches it live)
     if (log < 0) log = getenv("LARECOMP_VR_RING_LOG") != NULL;
     if (g_eye < 0 || !(vr_ring_on() || ring_phase(renderer_exec_frame()) != RP_NONE || seen_on())) return false;
@@ -8591,13 +8675,15 @@ static bool ring_early(CmdRec *r, bool indexed) {
     static int log = -1;
     if (log < 0) log = getenv("LARECOMP_VR_RING_LOG") != NULL;
     if (g_eye < 0 || !st.rt.depth) return false;
-    if (!(vr_ring_on() || ring_phase(renderer_exec_frame()) != RP_NONE || seen_on())) return false;
+    bool no_pre = (st.ds[1] && prepass_off()) || water_skip();
+    if (!(vr_ring_on() || ring_phase(renderer_exec_frame()) != RP_NONE || seen_on() || no_pre)) return false;
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) return false;
     uint64_t t0 = log ? SDL_GetTicksNS() : 0;
     bool tw = vk_tex_twinned(st.rt.depth);
     if (!tw && sn.on) seen_light();  // (a shared depth-only pass: the shadow map, drawn from the light)
     int c = ring_class(r, indexed, tw ? 1 : 0);
     bool skip = c >= 4 ? seen_skip(tw ? 1 : 0, 0, c, st.rt.depth) : tw ? c >= 1 : (c == 1 || c == 3);
+    skip |= no_pre;
     ring_dump(r, indexed, tw ? 1 : 0, c);
     if (skip) {
         if (g_interp_log) interp_draw(interp_key(r, indexed), true);
@@ -8854,12 +8940,13 @@ static void draw_(CmdRec *r, bool indexed) {
     if (g_debug_frame) debug_draw(pr, r, indexed);
     snow_cover_check(r, indexed, pr);  // (the snow on the ground: its stencil marks, the cover after the opaque draws)
     if (ring_route(r, indexed)) { SKIP(SK_RING); return; }  // (ring draws: a ring draw outside the eyes' colour passes)
+    water_note(pr);
     if (ct_on()) ct_draw(pr, "draw");
     if (npclr) pclr_flush_program(pr->vi, pr->fi);  // (LARECOMP_VR_CLEAR_DEFER) a texture it samples gets its clear first
     alias_draw_check();
     resolve_feedback(pr);
     snap_reason = "draw-depthwrite";
-    if (st.rt.depth && st.ds[0] && (st.ds[1] || g_ring_leq)) snapshots_invalidate(st.rt.depth);
+    if (st.rt.depth && st.ds[0] && (st.ds[1] || g_ring_leq || g_pre_leq)) snapshots_invalidate(st.rt.depth);
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
@@ -8983,7 +9070,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool dt = st.ds[0] && !nodt && pass_depth;
     if (ss_need(SS_DT, ss.dt == (VkBool32)dt)) { ss.dt = dt; rec_CmdSetDepthTestEnable(cb, dt); }
     VkCompareOp dop = dt ? compare_fn(st.ds[2]) : VK_COMPARE_OP_ALWAYS;
-    bool ring_leq = g_ring_leq && dop == VK_COMPARE_OP_EQUAL;  // (ring draws: no pre-pass depth of its own: tests and writes)
+    bool ring_leq = (g_ring_leq || g_pre_leq) && dop == VK_COMPARE_OP_EQUAL;  // (ring draws: no pre-pass depth of its own: tests and writes)
     if (ring_leq) dop = VK_COMPARE_OP_LESS_OR_EQUAL;
     VkBool32 dw = dt && (st.ds[1] || ring_leq);
     if (ss_need(SS_DW, ss.dw == dw)) { ss.dw = dw; rec_CmdSetDepthWriteEnable(cb, dw); }
@@ -9512,7 +9599,6 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
 }
 
 // ================================================================== texture copies
-typedef struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; } TexRefRec;
 
 static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatInfo **fi, int32_t rg[6], int *level,
                              uint64_t *row, uint64_t *img) {
@@ -9531,6 +9617,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     snap_reason = "buf2tex"; snapshots_invalidate(NULL);
     NvnTexture *t = (NvnTexture *)(uintptr_t)dst->tex;
     if (!t || !src) return;
+    lazy_write(t, false);
     alias_before_write(t, 0, "upload");
     pclr_flush_tex(t);
     vk_end_pass();
@@ -9575,6 +9662,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
 static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     NvnTexture *t = (NvnTexture *)(uintptr_t)src->tex;
     if (!t || !dst || dst < HEAP_BASE) return;
+    lazy_read(t);
     t = alias_read(t);
     vk_end_pass();
     const FormatInfo *fi;
@@ -9725,6 +9813,7 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
     snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
+    lazy_read(st_), lazy_write(dt, false);  // (LARECOMP_VR_COPY_LAZY)
     vk_end_pass();
     if (npclr) pclr_flush_tex(st_), pclr_flush_tex(dt);  // (LARECOMP_VR_CLEAR_DEFER) either one's clear first
     ring_split();  // (the source may upload through the ring: a list of copies alone can fill it)
@@ -9854,6 +9943,30 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
     dl_note("  blit %p lv%u/%u %ux%u (%d,%d %dx%d) -> %p lv%u/%u %ux%u (%d,%d %dx%d) %s", (void *)s->image, slv, s->levels, s->width,
             s->height, sx0, sy0, sw, sh, (void *)d->image, dlv, d->levels, d->width, d->height, dx0, dy0, dw, dh, linear ? "linear" : "nearest");
     rec_CmdBlitImage(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+}
+
+// (LARECOMP_VR_COPY_LAZY, above) is this the scene's copy? Then it waits: true
+static bool lazy_copy(const TexRefRec *sr, const TexRefRec *dr, uint64_t flags) {
+    NvnTexture *s = (NvnTexture *)(uintptr_t)sr->tex, *d = (NvnTexture *)(uintptr_t)dr->tex;
+    if (lazy.off || g_eye != 0 || !g_mv_run || !s || !d || s == d || !vr_saving(VR_COPY_LAZY) || !wx_scene_w) return false;
+    TexBackend *a = s->backend, *b = d->backend;
+    if (!a || !b || !a->image || !b->image || !vk_b_layered(a) || !vk_b_layered(b) || a->width != wx_scene_w || a->width != b->width || a->height != b->height ||
+        s->width != d->width || s->height != d->height || a->aspect != VK_IMAGE_ASPECT_COLOR_BIT || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        vk_format(d->format) != VK_FORMAT_R16G16B16A16_SFLOAT || a->samples != 1 || b->samples != 1 || a->levels != 1 || b->levels != 1 || a->ui || b->ui ||
+        renderer_texture_presented(d) || sr->has_view || dr->has_view)
+        return false;
+    for (int i = 0; i < 5; i++) if ((i < 3 || (sr->region[i] && sr->region[i] != (int32_t)(i == 3 ? s->width : s->height))) && sr->region[i]) return false;
+    for (int i = 0; i < 5; i++) if ((i < 3 || (dr->region[i] && dr->region[i] != (int32_t)(i == 3 ? d->width : d->height))) && dr->region[i]) return false;
+    if (lazy.dst && lazy.dst != d) lazy_make();
+    if (lazy.src == d) lazy_make();
+    if (npclr) pclr_flush_tex(s), pclr_flush_tex(d);
+    alias_before_write(d, 0, "copy dst");
+    renderer_mark_gpu_owned(d);  // (copy_texture's bookkeeping, as if it had been made)
+    renderer_texture_first_write(d);
+    renderer_texture_level_fresh(d);
+    lazy.s = *sr, lazy.d = *dr, lazy.flags = flags, lazy.src = s, lazy.dst = d, lazy.lost = NULL;
+    if (pl_any()) pl_note("scene copy waits %06x>%06x", (unsigned)((uintptr_t)s & 0xffffff), (unsigned)((uintptr_t)d & 0xffffff));
+    return true;
 }
 
 // (VR pass diet) the whole of src into dst, both twinned scene-sized targets of one format (vr_diet.c)
@@ -10648,6 +10761,15 @@ static void exec_list(uint64_t handle, int depth) {
                     st.scissor[0][2], st.scissor[0][3]);
             if (eye1_skip_rt() || ib_skip_rt(1)) break;
             if (index < st.rt.ncolor && st.rt.color[index]) alias_before_write(st.rt.color[index], 0, "clear");
+            if (index < st.rt.ncolor && st.rt.color[index] && (lazy.dst || lazy.lost)) {
+                NvnTexture *t = st.rt.color[index];
+                bool whole = (r->x[2] & 0xF) == 0xF && !st.rt.has_cview[index] && st.scissor[0][0] <= 0 && st.scissor[0][1] <= 0 &&
+                             (int64_t)st.scissor[0][0] + st.scissor[0][2] >= (int64_t)t->width && (int64_t)st.scissor[0][1] + st.scissor[0][3] >= (int64_t)t->height;
+                for (int i = 0; i < st.rt.ncolor; i++)  // (the clear covers the smallest attachment only)
+                    if (st.rt.color[i] && (st.rt.color[i]->width < t->width || st.rt.color[i]->height < t->height)) whole = false;
+                if (st.rt.depth && (st.rt.depth->width < t->width || st.rt.depth->height < t->height)) whole = false;
+                lazy_write(t, whole);
+            }
             if (index < st.rt.ncolor && st.rt.color[index]) clear(index, (int)r->x[5], x, (uint32_t)r->x[2], false, 0, false, 0, 0);
             break;
         }
@@ -10660,6 +10782,7 @@ static void exec_list(uint64_t handle, int depth) {
             if (g_eye == 0 && g_mv_run && vk_tex_twinned(t) && !vk_b_layered(t->backend)) mv_need_eye1 = true;
             snap_reason = "clear-texture"; snapshots_invalidate(NULL);
             alias_before_write(t, 0, "clear");
+            lazy_write(t, !ct->has_view && ct->region[3] <= 0 && ((uint32_t)r->x[4] == 0 || ((uint32_t)r->x[4] & 0xF) == 0xF));
             RtState saved = st.rt;
             int32_t sc[4];
             memcpy(sc, st.scissor[0], sizeof sc);
@@ -10817,6 +10940,7 @@ static void exec_list(uint64_t handle, int depth) {
                 // eye 1 runs this copy into its own image (filled with eye 0's first: vk_stereo_twin_add)
                 NvnTexture *s_ = (NvnTexture *)(uintptr_t)t[0].tex, *d_ = (NvnTexture *)(uintptr_t)dst->tex;
                 vk_end_pass();  // (multiview: the twin add copies the image into its eye-1 layer now, outside a pass)
+                lazy_write(d_, false);
                 if (naliases) alias_before_write(d_, 0, "twin add");  // (its image is re-made: an alias of it ends first)
                 vk_tex(d_, true);
                 bool added = vk_stereo_twin_add(d_);
@@ -10825,6 +10949,7 @@ static void exec_list(uint64_t handle, int depth) {
                                   d_->width, d_->height, d_->format, (unsigned long long)renderer_exec_frame(),
                                   added ? "twinned from now on" : "not twinnable: eye 1 gets eye 0's");
             }
+            if (r->op == CMD_COPY_TEXTURE_TO_TEXTURE && lazy_copy(&t[0], &t[1], r->x[6])) break;
             {   // (multiview run: into both layers of a twin)
                 NvnTexture *d_ = (NvnTexture *)(uintptr_t)dst->tex;
                 int nl = g_mv_run && g_eye == 0 && d_ && vk_b_layered(d_->backend) ? 2 : 1;

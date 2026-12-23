@@ -110,12 +110,12 @@ Mabe at frame 1320 (Frame-like profile, 1728² eyes): 41 passes (37 multiview), 
 copies (7 full-size layer copies), 5 dispatches. The copies and their readers over a whole run:
 - main depth -> depth copy A: read every frame at Mabe (the water), in the forest and in Tail Cave; not in the house.
 - main depth -> depth copy B: its depth is cleared right after (stencil kept) and nothing reads it.
-- scene -> RGBA16F: read only in Tail Cave 04B (every frame there), made everywhere; its source is cleared at the next
-  frame's start, before the next copy, so a lazy copy would be made at that clear anyway; formats differ, so no alias.
+- scene -> RGBA16F: of these places read only in Tail Cave 04B (every frame there), made everywhere (`LARECOMP_VR_COPY_LAZY`
+  below); formats differ, so no alias.
 - window image -> the presented texture (full size): never read in VR gameplay (the HUD clone is presented).
 - window image -> thumbnails (682x154, 777x243) -> 136x30 / 155x48: the last ones never read; small.
 
-The savings (all VR only, flat unchanged; on by default: the alias):
+The savings (all VR only, flat unchanged; on by default: the alias, the lazy copy and the water's):
 - `LARECOMP_VR_CLEAR_DEFER=1` (off by default; it turns `LARECOMP_VR_CLEAR_FOLD` on, and `LARECOMP_VR_CLEAR_FOLD=0` turns
   both off): a pass that only clears is not begun. Its clears wait and become the load op of the next pass on the same
   view, view mask and area; otherwise they are made, as the pass they were, before anything else touches the texture
@@ -131,6 +131,19 @@ The savings (all VR only, flat unchanged; on by default: the alias):
 - `LARECOMP_VR_PRESENT_COPY=1` (off by default): the game's copy of its window image into the texture it presents is
   left out while the HUD clone is presented (one full-size copy a frame). Off: the window is not compared by the image
   checks, and the frames that present the texture itself (warps, loading) are not covered.
+
+- `LARECOMP_VR_COPY_LAZY` (on; `0` off): the scene -> RGBA16F copy (both eyes, full size) waits. A draw, dispatch or copy that
+  reads it gets it first, and so does a write to the scene image after it; the scene's whole clear at the next frame's
+  start drops it. Over a tour of 16 places it is read in the frame it was made in or not at all: in most dungeon rooms,
+  nowhere on the overworld. A read after a drop would find an older picture: it is logged (`a scene copy that was
+  left out has been read`) and ends the saving for the session.
+- `LARECOMP_VR_WATER_LAZY` (on; `0` off): the 704 x 396 passes are what is seen through water (water's shaders in the eyes' colour
+  pass are their only readers). While no draw has read them for 30 frames their draws are left out; the clears stay. The
+  first frame with water again shows the cleared image in it. Water nobody sees does not count (Mabe has some in its lists), and a draw
+  counts as seen a little outside the view, so that frame is at the view's edge. An in-between leaves out what its frame did. `LARECOMP_VR_WATER_LOG=1` logs the changes.
+- `LARECOMP_VR_PREPASS=0` (a test; the pre-pass is on by default): no full-size depth pre-pass. The colour pass tests LESS_OR_EQUAL
+  and writes depth, as it does for ring draws. The pictures at Mabe, the forest, the house and Tail Cave are the same but
+  for what moves; whether it saves anything is for the Frame to say (more is shaded twice).
 
 Checked with `mv_check --mode env --more` (eight spots: Mabe, forest, the house, Tail Cave, the beach, the menu open at
 Mabe, in the house and in Tail Cave; the Frame-like profile `tools/frame_profile.env` + `frame_profile_copies.env`):
