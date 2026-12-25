@@ -1468,6 +1468,7 @@ static void compositeView(int frame, const XrFrameEndInfo* ei) {
     for (uint32_t i = 0; i < ei->layerCount; i++) {
         if (ei->layers[i]->type != XR_TYPE_COMPOSITION_LAYER_QUAD) continue;
         const XrCompositionLayerQuad* q = (const XrCompositionLayerQuad*)ei->layers[i];
+        if (q->eyeVisibility == XR_EYE_VISIBILITY_RIGHT) continue;
         Chain* c = chainOf(q->subImage.swapchain);
         if (!c || c->lastReleased < 0 || !spaceOf(q->space)) continue;
         int iw = q->subImage.imageRect.extent.width, ih = q->subImage.imageRect.extent.height;

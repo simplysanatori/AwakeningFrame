@@ -547,12 +547,49 @@ static bool bfi_room(void) {
     return room;
 }
 
+// LARECOMP_XR_PLANE=<m> (a headset test, off): each eye's image also as a flat panel of its own, <m> metres before the eye it was
+// drawn for, just as large as that eye's view. Seen from there it covers the projection layer pixel for pixel. A compositor
+// that shows an on-time projection layer as it is, but places a panel for the head's newest pose, then corrects the head's turn
+// since the image's pose was located, and its movement as if everything were <m> metres away. The projection layer stays below it
+// (the strip at the view's edge the panel leaves free). Not with Passthrough (the image's alpha would count twice).
+// LARECOMP_XR_PLANE_AB=<s>: every <s> seconds in turn with and without it, the HUD hidden while without, to tell the two apart.
+static float plane_m(void) {
+    static float m = -1;
+    if (m < 0) {
+        const char *e = getenv("LARECOMP_XR_PLANE");
+        m = e && atof(e) > 0 ? fmaxf(0.2f, (float)atof(e)) : 0;
+        if (m > 0) LOG("[xr] test: the eyes' images as panels %.2f m away over the projection layer (LARECOMP_XR_PLANE)\n", m);
+    }
+    return m;
+}
+static bool plane_now(XrTime t) {
+    static double ab = -1;
+    static int was = -1;
+    if (ab < 0) ab = getenv("LARECOMP_XR_PLANE_AB") ? fmax(0, atof(getenv("LARECOMP_XR_PLANE_AB"))) : 0;
+    int on = !(ab > 0) || (int64_t)((double)t / 1e9 / ab) % 2 == 0;
+    if (on != was) LOG("[xr] test: panels %s\n", on ? "on" : "off, HUD hidden"), was = on;
+    return on;
+}
+static XrCompositionLayerQuad eye_plane(const XrCompositionLayerProjectionView *v, XrSpace space, int eye, float m) {
+    float l = tanf(v->fov.angleLeft) * m, r = tanf(v->fov.angleRight) * m, u = tanf(v->fov.angleUp) * m, d = tanf(v->fov.angleDown) * m;
+    const XrQuaternionf q = v->pose.orientation;
+    const XrVector3f c = {(l + r) / 2, (u + d) / 2, -m};  // (the panel's middle, from the eye)
+    // c turned by q: c + 2 w (q x c) + 2 q x (q x c)
+    const XrVector3f a = {q.y * c.z - q.z * c.y, q.z * c.x - q.x * c.z, q.x * c.y - q.y * c.x};
+    const XrVector3f b = {q.y * a.z - q.z * a.y, q.z * a.x - q.x * a.z, q.x * a.y - q.y * a.x};
+    return (XrCompositionLayerQuad){
+        .type = XR_TYPE_COMPOSITION_LAYER_QUAD, .space = space, .eyeVisibility = eye ? XR_EYE_VISIBILITY_RIGHT : XR_EYE_VISIBILITY_LEFT,
+        .subImage = v->subImage, .size = {r - l, u - d},
+        .pose = {.orientation = q, .position = {v->pose.position.x + c.x + 2 * (q.w * a.x + b.x), v->pose.position.y + c.y + 2 * (q.w * a.y + b.y),
+                                                v->pose.position.z + c.z + 2 * (q.w * a.z + b.z)}}};
+}
+
 static void end_frame(const XrFrameState *fs, bool new_set) {
     XrCompositionLayerProjectionView pv[2];
     XrCompositionLayerProjection proj = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerQuad quad = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD};
-    XrCompositionLayerQuad laser[2];
-    const XrCompositionLayerBaseHeader *layers[4];
+    XrCompositionLayerQuad laser[2], plane[2];
+    const XrCompositionLayerBaseHeader *layers[6];
     uint32_t n = 0;
     // (LARECOMP_XR_BFI) a dark refresh has no projection layer; the HUD / menu panel and the laser stay on every refresh:
     // quads the compositor places for each refresh's own head pose do not double, and their text stays as bright and
@@ -562,7 +599,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
     // is missing the refresh is dark, as without them. Nor is a refresh lit with the image lit on the one before: a set
     // late for its flash, its in-between lit on the refresh after its own, would have that in-between again (prev; not
     // while the watchdog lights every refresh)
-    bool lit = true, first = new_set;
+    bool lit = true, first = new_set, old_way = false;  // (old_way: LARECOMP_XR_PLANE_AB's turn without the planes)
     atomic_store(&g_xr.ended_t, fs->predictedDisplayTime);
     static struct { uint64_t serial; int k; bool lit; } prev;
     if (bfi.on && fs->shouldRender && g_xr.shown_any) {
@@ -667,6 +704,12 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
             proj.viewCount = 2;
             proj.views = pv;
             layers[n++] = (const XrCompositionLayerBaseHeader *)&proj;
+            old_way = plane_m() > 0 && !plane_now(fs->predictedDisplayTime);
+            if (plane_m() > 0 && !old_way && !s->alpha)
+                for (int i = 0; i < 2; i++) {
+                    plane[i] = eye_plane(&pv[i], s->space, i, plane_m());
+                    layers[n++] = (const XrCompositionLayerBaseHeader *)&plane[i];
+                }
         } else if (!lit && bfi_dark_black() && s->views_ok && !(s->alpha && bfi_room())) {
             // (LARECOMP_XR_BFI_DARK=black, the default) a dark refresh still has its projection layer: the black image,
             // opaque, with the set's views, so the layer list has the same shape on every refresh and the compositor
@@ -696,7 +739,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
         quad.subImage = (XrSwapchainSubImage){hc->sc, {{0, 0}, {(int32_t)hc->w, (int32_t)hc->h}}, 0};
         quad.pose = (XrPosef){.orientation = {0, 0, 0, 1}, .position = {0, 0, -g_xr.quad_dist}};
         quad.size = (XrExtent2Df){w, h};
-        if (hud_on) layers[n++] = (const XrCompositionLayerBaseHeader *)&quad;
+        if (hud_on && !old_way) layers[n++] = (const XrCompositionLayerBaseHeader *)&quad;
         // the menu laser over it (its own layers: drawn under the panel they hid behind it, GalaxyFrame's first bug)
         for (uint32_t i = 0, k = xr_pointer_layers(laser); i < k; i++) layers[n++] = (const XrCompositionLayerBaseHeader *)&laser[i];
         if (!new_set && lit) st.reshown++;

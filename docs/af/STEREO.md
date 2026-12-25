@@ -726,6 +726,8 @@ refreshes) and the phase moves.
 | `LARECOMP_XR_INBETWEEN_TEST_FORCE=1` | a desktop test: in-betweens made wherever wanted, fit or not (for image checks where they step aside) |
 | `LARECOMP_XR_BFI=0\|1` | Black Frame Insertion: each set on one refresh, black on the other, at 120 Hz with the game at 60 (off; above; the VR tab's Black Frame Insertion row) |
 | `LARECOMP_XR_BFI_DARK=black\|none` | the dark refresh's projection layer: the black image (default) or none (above) |
+| `LARECOMP_XR_PLANE=<m>` | a headset test, off: each eye's image also as a flat panel <m> metres before the eye it was drawn for, over the projection layer. A compositor that shows an on-time layer as it is but places panels for the newest head pose corrects the head's movement this way. Not with Passthrough. Checked in xrmock (`MOCK_XR_SHOT_VIEW`): from the image's own pose no pixel is more than one off. Whether SteamVR gains by it is not known |
+| `LARECOMP_XR_PLANE_AB=<s>` | with it: every <s> seconds in turn with and without the panels, the HUD hidden while without |
 | `LARECOMP_XR_TEST_LAYER_YAW=<deg>` | a headset test: every other second the projection layer's views say the eyes were turned <deg> about the vertical, same images. A compositor that reprojects by the layer's pose moves the picture sideways once a second |
 | `LARECOMP_XR_BFI_LATE=relight`, `LARECOMP_XR_BFI_ROOM=0`, `LARECOMP_XR_BFI_GAIN=<g>`, `LARECOMP_XR_BFI_PHASE_DOWN=<sets>` | tests: a late set's missed flash lit with the set before; Passthrough's dark refreshes opaque; the eyes' brightness lift; the sets a lead stays below the phase before it moves (off; off; off; 32, 0: never; above) |
 | `LARECOMP_GPU_OVERLAP=0\|1` | the CPU / GPU overlap (VR default on, flat off on Turnip; docs/af/PASSES.md) |
