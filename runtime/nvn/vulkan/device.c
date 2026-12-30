@@ -769,7 +769,30 @@ static void create_device(void) {
     VkPhysicalDeviceMaintenance5FeaturesKHR have_m5 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
     if (pbin_ext) have_pbin.pNext = &have_m5, have_m5.pNext = have.pNext, have.pNext = &have_pbin;
 #endif
+    // ... and the ones turned on below (#1016: asking for a feature the driver doesn't list fails the whole device with
+    // VK_ERROR_FEATURE_NOT_PRESENT; PurpleVK / Turnip on an Adreno 620 stopped there)
+    VkPhysicalDeviceVulkan11Features have11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = have.pNext};
+    VkPhysicalDeviceVulkan13Features have13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &have11};
+    have.pNext = &have13;
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT have_cbc = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+    if (g_vk.custom_border) have_cbc.pNext = have.pNext, have.pNext = &have_cbc;
+    VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT have_div = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT};
+    if (g_vk.divisor) have_div.pNext = have.pNext, have.pNext = &have_div;
+    VkPhysicalDeviceFaultFeaturesEXT have_ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    if (fault) have_ff.pNext = have.pNext, have.pNext = &have_ff;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+    // (an extension listed without its feature: left on in the list, unused)
+    if (g_vk.custom_border && !(have_cbc.customBorderColors && have_cbc.customBorderColorWithoutFormat)) {
+        g_vk.custom_border = false;
+        LOG("[vk] custom border colors: the extension without the feature (colors %u, without format %u): not used\n",
+            have_cbc.customBorderColors, have_cbc.customBorderColorWithoutFormat);
+    }
+    if (g_vk.divisor && !have_div.vertexAttributeInstanceRateDivisor) {
+        g_vk.divisor = false;
+        LOG("[vk] vertex attribute divisor: the extension without the feature: not used\n");
+    }
+    if (fault && !have_ff.deviceFault) fault = false, g_fault_ext = false;
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
@@ -938,7 +961,7 @@ static void create_device(void) {
     // ShaderViewportIndexLayerEXT (validation: VUID-VkShaderModuleCreateInfo-pCode-08740): their features, as supported
     if (xr_mode()) f12.shaderOutputViewportIndex = have12.shaderOutputViewportIndex, f12.shaderOutputLayer = have12.shaderOutputLayer;
     VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-                                            .storageBuffer16BitAccess = VK_TRUE, .pNext = &f12};
+                                            .storageBuffer16BitAccess = have11.storageBuffer16BitAccess, .pNext = &f12};  // (no shader declares it)
     if (xr_mode() && vk_mv_wanted()) {  // (the stereo executor's multiview passes, docs/af/STEREO.md; LARECOMP_MV=0: off)
         VkPhysicalDeviceVulkan11Features h11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
         VkPhysicalDeviceFeatures2 hf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &h11};
@@ -1025,6 +1048,19 @@ static void create_device(void) {
     }
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = sparse_fam != UINT32_MAX ? 2 : 1,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
+    {   // the features asked for that the driver doesn't list: the reason for a VK_ERROR_FEATURE_NOT_PRESENT below (#1016)
+        char miss[256] = "";
+#define VK_WANT(on, has, name) if ((on) && !(has)) snprintf(miss + strlen(miss), sizeof miss - strlen(miss), " %s", name)
+        VK_WANT(f13.dynamicRendering, have13.dynamicRendering, "dynamicRendering");
+        VK_WANT(f13.synchronization2, have13.synchronization2, "synchronization2");
+        VK_WANT(f13.shaderDemoteToHelperInvocation, have13.shaderDemoteToHelperInvocation, "shaderDemoteToHelperInvocation");
+        VK_WANT(f13.shaderTerminateInvocation, have13.shaderTerminateInvocation, "shaderTerminateInvocation");
+        VK_WANT(f13.maintenance4, have13.maintenance4, "maintenance4");
+        VK_WANT(f12.timelineSemaphore, have12.timelineSemaphore, "timelineSemaphore");
+        VK_WANT(f12.bufferDeviceAddress, have12.bufferDeviceAddress, "bufferDeviceAddress");
+#undef VK_WANT
+        if (miss[0]) LOG("[vk] features this backend needs that the driver doesn't list:%s\n", miss);
+    }
 #ifdef LARECOMP_HAVE_XR
     if (xr_mode()) VK_CHECK(xr_vk_create_device(g_vk.phys, &di, &g_vk.dev));  // (the same create info, pNext chain intact)
     else
