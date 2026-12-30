@@ -1132,19 +1132,21 @@ static void run_translate(void (*fn)(void *), void *arg) {
     pthread_mutex_unlock(&tjobs_lock);
 }
 
+// The worker threads, at the first job. Once: run_job is called from the render, translator and preparation threads, and
+// two first calls at the same time could start two sets.
+static void workers_start(void) {
+    // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them)
+    int n = plat_cpu_count();  // (the process's affinity mask: a process held to a few cores, few workers)
+    if (n <= 0) n = SDL_GetNumLogicalCPUCores();
+    n -= 4;
+    if (n < 4) n = 4;
+    if (n > 16) n = 16;
+    for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
+}
 static void run_job(void (*fn)(void *), void *arg) {
     if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) {
-        started = true;
-        // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them)
-        int n = plat_cpu_count();  // (the process's affinity mask: a process held to a few cores, few workers)
-        if (n <= 0) n = SDL_GetNumLogicalCPUCores();
-        n -= 4;
-        if (n < 4) n = 4;
-        if (n > 16) n = 16;
-        for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
-    }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, workers_start);
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
@@ -7215,7 +7217,13 @@ static void prep_job_run(void *a) {
     free(j);
     prep_pending--;
 }
+// At most PREP_IN_FLIGHT jobs queued or running (as Metal's g_prep_slots): enough to keep every worker busy, while
+// the translating thread waits for room. Unbounded, the whole list was queued within the first minutes (a record is up
+// to two jobs), so the start screen's bar (records done - jobs pending) sat at 0% until the queue nearly drained, and a
+// Skip left thousands of builds in the worker queue ahead of the game's own: a black screen at boot (issue #1145).
+enum { PREP_IN_FLIGHT = 32 };
 static void prep_job(void (*fn)(void *), void *arg) {
+    while (atomic_load(&prep_pending) >= PREP_IN_FLIGHT) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
     PrepJob *j = malloc(sizeof *j);
     j->fn = fn, j->arg = arg;
     prep_pending++;
