@@ -203,7 +203,7 @@ static struct {
     float sx, sy, ax, ay;      // the render scale the frame was drawn at (inbetween_frame_scale)
     bool scale_ok;
 } S = {.ratio_gpu = 1, .ratio_cpu = 1, .ib.hold = 3, .lead_ms = 30};
-static struct { uint64_t sets, made, gone, no_times, no_log, no_storage, freed, scale, capture, failed, late, ahead, stale; double wait_ms, cpu_ms, acq_ms, lock_ms; } st;
+static struct { uint64_t sets, made, gone, no_times, no_log, no_storage, freed, scale, capture, failed, late, ahead, stale, again; double wait_ms, cpu_ms, acq_ms, lock_ms; } st;
 #define AREAS 64
 static uint64_t g_no_fit[AREAS];  // the areas they stepped aside in (this session)
 static int g_no_fit_n;
@@ -472,14 +472,14 @@ static void rule(void) {
         double ahead, spread;
         own = xr_own_images_take(&shown, &ahead, &spread);
         LOG("[inbetween] %.0f s: %s; sets %llu, in-betweens made %llu, set gone %llu; none: no times %llu, log %llu, storage %llu, "
-            "freed %llu, scale %llu, capture %llu, game ahead %llu, failed %llu; late %llu, not finished for their refresh %llu; "
+            "freed %llu, scale %llu, capture %llu, game ahead %llu, failed %llu, old picture %llu; late %llu, not finished for their refresh %llu; "
             "own image on %.1f%% of %llu refreshes, predicted %.1f ms ahead (+-%.1f); camera changed %llu; game frame GPU %.2f ms, in-between %.2f ms (x%.2f), "
             "render thread %.2f ms, in-between %.2f ms; need %.2f of %.2f / %.2f of %.2f ms; waits %.1f ms, replays %.1f ms (images %.1f, "
             "lock %.1f); lead %.1f ms; replayed draws %llu, not found in the frame's log %llu, uniform copies not found %llu; left out (shared targets): draws %llu, clears %llu, copies %llu\n",
             secs, S.ib.made ? "made" : want ? "stepped aside" : "off", (unsigned long long)st.sets, (unsigned long long)st.made,
             (unsigned long long)st.gone, (unsigned long long)st.no_times, (unsigned long long)st.no_log, (unsigned long long)st.no_storage,
             (unsigned long long)st.freed, (unsigned long long)st.scale, (unsigned long long)st.capture, (unsigned long long)st.ahead,
-            (unsigned long long)st.failed, (unsigned long long)st.late, (unsigned long long)(fell_now - fell_log),
+            (unsigned long long)st.failed, (unsigned long long)st.again, (unsigned long long)st.late, (unsigned long long)(fell_now - fell_log),
             shown ? 100.0 * own / shown : 0.0, (unsigned long long)shown, ahead, spread, (unsigned long long)st.stale, gpu_f, ib_gpu, S.ratio_gpu, cpu_f, ib_cpu,
             gpu_share * budget, budget, cpu_share * ceil(refr - 0.01) * per, ceil(refr - 0.01) * per, st.wait_ms, st.cpu_ms,
             st.acq_ms, st.lock_ms, S.mode == 2 ? (cfg.lead_ms ? cfg.lead_ms : S.lead_ms) : 0.0, (unsigned long long)rd,
@@ -572,6 +572,18 @@ static void post_shot(uint64_t frame) {
 // next frame would wait for that one's time
 static bool past(int k, bool hidden) { return !cfg.old && k >= (int)ceilf(xr_refreshes_avg() - 0.01f) + hidden; }
 
+// A set that shows the eye outputs of the set before it again (a load: the frame drew no world): its lists have no new picture, so an
+// in-between would be the old one under a pose it was not drawn for, and its time is mostly over. The set's own images stay up, with
+// their own poses. LARECOMP_VR_IB_AGAIN=0: drawn as before
+static bool again(uint64_t latch) {
+    static int on = -1;
+    static uint64_t last;
+    if (on < 0) on = !getenv("LARECOMP_VR_IB_AGAIN") || atoi(getenv("LARECOMP_VR_IB_AGAIN")) != 0;
+    bool same = latch && latch == last;
+    if (latch) last = latch;
+    return on && same;
+}
+
 static void frame_inbetweens(void);
 void inbetween_after_submit(void) {
     if (!cfg.init) cfg_init();
@@ -588,12 +600,14 @@ static void frame_inbetweens(void) {
     // (the runtime refused their swapchains: a frame has its own images only, and nothing is drawn, held or made smaller
     // for more until it is time to ask again)
     if (atomic_load(&g_want) > 0 && !xr_ib_room()) S.refr = 1;
+    bool old_output = again(latch);
     bool made = S.ib.made;  // (the rule's decision applies from the next frame: this one was logged, or not, by the last)
     rule();
     if (!made) return;
     st.sets++;
     if (n == 1) return;  // (shown for one refresh: its own images are that one's)
-    if (n < 1) { st.no_times++; return; }
+    if (n < 1) { st.no_times++; return; }  // (no views of the headset's in the set: a load, nothing to wait for)
+    if (old_output) { st.again++; return; }
     if (!interp_last_logged()) { st.no_log++; return; }
     if (scene_ring_phase() != 0) { st.capture++; return; }  // (scene.c: a Surroundings capture's frames are its own)
     float sx, sy, ax, ay;
