@@ -8,6 +8,7 @@
 
 #include "../hle.h"
 #include "../platform.h"
+#include "../nvn/pace.h"
 #include "../nvn/vr_cull.h"
 #include "stream.h"
 
@@ -194,9 +195,12 @@ static const float box_stock[BOX_ROWS][4] = {
 
 // The game's callbacks for those passes are std::function objects: a slot of each one's vtable (the game's data) holds the
 // function. fn takes its place, if the slot holds what is expected (again after a reboot, which loads the data anew).
-static void hook_slot(uint64_t slot, uint64_t expected, const char *name, HostFn fn) {
-    if (LD64(slot) == expected) ST64(slot, hle_register(name, fn));
+static bool hook_slot(uint64_t slot, uint64_t expected, const char *name, HostFn fn) {
+    if (LD64(slot) != expected) return false;
+    ST64(slot, hle_register(name, fn));
+    return true;
 }
+static bool g_awake_hook;  // (actor_set_awake took its place: this game version has the addresses rooms_show calls)
 
 static float *room_boxes(void) {  // the table in guest memory, NULL when it is not what is expected there
     static int ok = -1;
@@ -290,6 +294,32 @@ static float rooms_loaded(void) {
     return fmaxf(d, 0);
 }
 
+// How far Full may draw for the game to keep its speed: out while the frame has time left, in before it runs out (a frame
+// that no longer fits puts the game in its 30 fps mode, nvn/pace.c). A unit is about 0.2 ms of the Steam Frame's GPU.
+// Under FIT_LEAST only the table's own footprint would be left. LARECOMP_STREAM_FIT=0: not limited.
+#define FIT_LEAST 24.0f
+#define FIT_OUT 0.78  // of the frame's time
+#define FIT_IN 0.84
+#define FIT_UNIT_MS 0.2
+static float fit_reach(float now_at) {
+    extern double gpu_clock_scale(void);
+    static int on = -1;
+    static float r = SCENE_REACH_STOCK, said = SCENE_REACH_STOCK;
+    static uint64_t at, wait;
+    if (on < 0) on = !getenv("LARECOMP_STREAM_FIT") || atoi(getenv("LARECOMP_STREAM_FIT")) != 0;
+    if (!on) return far_reach;
+    uint64_t now = plat_now_ns();
+    if (!g_pass.ran || now - at < 500000000ull) return r;
+    at = now;
+    double gpu = pace_gpu_frame_ms() * gpu_clock_scale(), cpu = pace_cpu_frame_ms(), ms = pace_frame_ms();
+    double load = fmax(gpu, cpu) / ms, units = fabs(load - 0.5 * (FIT_OUT + FIT_IN)) * ms / FIT_UNIT_MS;
+    if (load > FIT_IN) r -= (float)fmin(fmax(units, 1), 6), wait = now + 4000000000ull;
+    else if (load < FIT_OUT && now > wait && !g_pass.waiting && now_at > r - 0.5f) r += (float)fmin(units, 1.5);
+    r = fmaxf(fminf(r, far_reach), FIT_LEAST);
+    if (fabsf(r - said) >= 3) LOG("[scene] Full draws %.0f units out (GPU %.1f ms, CPU %.1f of %.1f)\n", said = r, gpu, cpu, ms);
+    return r;
+}
+
 static void rooms_apply(void) {
     static int on = -1, step, gap;
     static bool wide;
@@ -306,10 +336,13 @@ static void rooms_apply(void) {
     if (!t || !on) return;
     extern int game_level_overworld(void);
     bool far_ = vr_scene_mode() == VR_SCENE_FULL && vr_cull_far_reach() > 0 && game_level_overworld() == 1;
+    float fit = far_ ? fit_reach(reach) : SCENE_REACH_STOCK;  // (and the steps that takes)
+    int top = fit > SCENE_REACH_STOCK ? (int)ceilf((fit - SCENE_REACH_STOCK) / fmaxf(far_reach - SCENE_REACH_STOCK, 1) * FAR_STEPS) : 0;
     // (a level load's first pass finds no rooms; after a pause they are all still there)
     if (!far_ || (g_pass.ran && gap > FAR_GAP && g_pass.had <= 49)) step = 0, wide = false;
     else if (g_pass.ran && g_pass.waiting > FAR_BEHIND) step = 0;
-    else if (g_pass.ran && !g_pass.waiting && step < FAR_STEPS) step++, wide = true;
+    else if (g_pass.ran && !g_pass.waiting && step < top) step++, wide = true;
+    if (step > top) step = top;
     gap = g_pass.ran ? 0 : gap + 1;
     // (with no pass the game's own sizes stand ready: a level load takes the second box for both)
     float want[4], k = gap > FAR_GAP ? 0 : (float)step / FAR_STEPS;
@@ -320,9 +353,10 @@ static void rooms_apply(void) {
     }
     if (memcmp(t + 4 * FIELD_ROW, want, sizeof want)) memcpy(t + 4 * FIELD_ROW, want, sizeof want);
     far_wide = far_ && gap <= FAR_GAP;
-    // Full's reach follows what is loaded: at once inwards, 12 units a second outwards
-    float to = step ? fmaxf(fminf(rooms_loaded(), far_reach), SCENE_REACH_STOCK) : SCENE_REACH_STOCK;
-    if (g_pass.ran || !far_) reach = to < reach ? to : fminf(to, reach + 12.0f / 30.0f);
+    // Full's reach follows what is loaded, at once inwards, and what there is time for; 12 units a second either way
+    float to = step ? fmaxf(fminf(rooms_loaded(), far_reach), SCENE_REACH_STOCK) : SCENE_REACH_STOCK, by = 12.0f / 30.0f;
+    if (!far_) reach = to;
+    else if (g_pass.ran) reach = fminf(reach, to), to = fminf(to, fit), reach = to < reach ? fmaxf(to, reach - by) : fminf(to, reach + by);
     vr_scene_set_far(reach);
 }
 
@@ -335,7 +369,7 @@ static unsigned view_all, view_kept;  // (LARECOMP_STREAM_ROOMS_LOG)
 // room is put to sleep once more, as the game does it (a function object on the guest's stack, for each actor of the
 // group), so the scenery in it gets its bit.
 static void rooms_show(Cpu *c) {
-    if (ENV("LARECOMP_STREAM_SCENERY")) return;
+    if (!g_awake_hook) return;
     for (int i = 0; i < g_nhave; i++) {
         uint64_t r = g_have[i].room, g = LD64(r + 440);
         if (!g || LD8(r + 29) != 4) continue;
@@ -517,7 +551,7 @@ static void walk_tick(uint64_t frame) {
 void stream_tick(uint64_t frame) {  // (the game thread, once per frame)
     hook_slot(GA(LEVEL_ROOM_CREATE_SLOT), GA(LEVEL_ROOM_CREATE), "<room create>", rooms_seen);
     hook_slot(GA(LEVEL_ROOM_IN_VIEW_SLOT), GA(LEVEL_ROOM_IN_VIEW), "<room in view>", room_in_view);
-    if (!ENV("LARECOMP_STREAM_SCENERY")) hook_slot(GA(ACTOR_SET_AWAKE_SLOT), GA(ACTOR_SET_AWAKE), "<actor awake>", actor_set_awake);  // (set: off)
+    if (!ENV("LARECOMP_STREAM_SCENERY") && hook_slot(GA(ACTOR_SET_AWAKE_SLOT), GA(ACTOR_SET_AWAKE), "<actor awake>", actor_set_awake)) g_awake_hook = true;  // (set: off)
     walk_tick(frame);
     rooms_apply();
     g_pass.ran = false;

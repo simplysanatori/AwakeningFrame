@@ -516,6 +516,12 @@ void pace_hud(PaceHud *h) {
 // in-betweens get what is left of a frame (metal.m ip_present)
 static double gpu_avg = -1;
 double pace_gpu_frame_ms(void) { return gpu_avg; }
+static double cpu_avg;  // (avg below, as it was after the latest frame)
+double pace_cpu_frame_ms(void) { return cpu_avg; }
+double pace_frame_ms(void) {
+    int us = __atomic_load_n(&xr_frame_us, __ATOMIC_RELAXED);
+    return pace_held_30() && !pace_slow ? 1000.0 / 30 : us > 0 ? us / 1000.0 : 1000.0 / 60;
+}
 
 void pace_frame(void) {
     spike_test();
@@ -643,7 +649,7 @@ void pace_frame(void) {
     // is what the frame would cost it at 60. (Not when free: there waiting for it is already in the busy time, and a
     // period can hold more or less than one frame of its work.)
     if (pace_slow && rc / 1e6 > cost && rc < 60000000ull) cost = rc / 1e6;
-    avg = avg ? avg + (cost - avg) * 0.05 : cost;
+    cpu_avg = avg = avg ? avg + (cost - avg) * 0.05 : cost;
     if (gpu_ms >= 0) gpu_avg = gpu_avg >= 0 ? gpu_avg + ((gpu_ms < 100 ? gpu_ms : 100) - gpu_avg) * 0.05 : gpu_ms;
     if (!first) hud_note(p, tc, rc, rcpu != 0, gpu_ms);
     static int log = -1;  // LARECOMP_LOG_PACE=1: each frame's period, vsync wait and busy time
