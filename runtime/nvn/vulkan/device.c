@@ -1675,6 +1675,8 @@ void vk_frame_end(const char *shot_path) {
         // COLOR_ATTACHMENT_OPTIMAL (the runtime's layout for a released image); no present: the XR thread releases the
         // set once this submission is done
         extern int vk_stereo_eyes(VkCommandBuffer cb, bool (*eye_target)(int, VkImage *, VkImageView *, VkFormat *, VkExtent2D *));
+        extern void late_begin(VkCommandBuffer cb), late_end(VkCommandBuffer cb);  // (LARECOMP_XR_LATE: images of ours, late.c)
+        late_begin(cb);
         vk_stereo_eyes(cb, stereo_eye_target);
         for (int eye = 0; eye < 2; eye++) {
             XrEyeTarget t;
@@ -1691,7 +1693,8 @@ void vk_frame_end(const char *shot_path) {
             rec_CmdBeginRendering(cb, &ri);
             rec_CmdEndRendering(cb);
         }
-        image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        if (!xr_late_on()) image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        late_end(cb);
         seq = vk_pending_seq();
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
         extern void reproj_submit(void);  // (LARECOMP_XR_REPROJ: the set's re-shown refreshes, each a submission of its own)

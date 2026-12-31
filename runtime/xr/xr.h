@@ -143,6 +143,17 @@ int xr_set_views(const uint64_t id[2], const XrEyeView rendered[2]);
 enum { XR_REPROJ_OFF, XR_REPROJ_FRESH, XR_REPROJ_ROT, XR_REPROJ_POS, XR_REPROJ_FOLLOW };
 int xr_reproj_mode(void);  // (XR_REPROJ_OFF while Black Frame Insertion is armed: those refreshes show nothing)
 void xr_set_reproj_mode(int mode);  // (the VR tab; any thread: the next set)
+// ---- the head correction (LARECOMP_XR_LATE; runtime/xr/xr_late.c, runtime/nvn/vulkan/late.c; docs/af/STEREO.md "Head
+// correction"): every refresh shows the newest finished picture moved to the head's place at that refresh, drawn on a
+// device of its own. While it is on the setting above picks what it does (off: the pictures as they are; rot; pos and
+// follow: with the depth), and the set's images are ours, not a swapchain's.
+bool xr_late_on(void);
+// Between xr_set_begin and xr_set_submit: the set's image of both eyes (two layers) and its HUD's. false: off
+bool xr_late_set_images(VkImage *eyes, VkImage *hud);
+// Its depth, an image layer an eye, to be drawn (1 / distance, 1/m) when `fresh` new pictures were; false: nothing to draw
+// (not fresh: the set keeps the depth of the pictures it shows again)
+bool xr_late_depth(bool fresh, XrEyeTarget out[2]);
+void xr_late_no_depth(void);  // (new pictures without a depth: moved by the turn alone)
 // ---- Black Frame Insertion (LARECOMP_XR_BFI; docs/af/STEREO.md "Black Frame Insertion"): at 120 Hz with the game at
 // 60 FPS each set is shown on one refresh, the one its poses were located for, and the projection layer is left out of
 // the other (black; the HUD and the laser stay). Off by default; elsewhere (90 Hz, the 30 FPS hold, other rates) it

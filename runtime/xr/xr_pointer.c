@@ -143,9 +143,9 @@ static bool upload(XrChain *c, const uint8_t *rgba) {
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     vkEndCommandBuffer(cb);
     VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
-    vk_queue_lock();
+    xr_queue_lock();
     VkResult r = vkQueueSubmit(g_xr.queue, 1, &si, fence);
-    vk_queue_unlock();
+    xr_queue_unlock();
     ok = r == VK_SUCCESS && vkWaitForFences(d, 1, &fence, VK_TRUE, 2000000000ull) == VK_SUCCESS;
 out:
     if (acquired) xr_chain_release(c);  // (released even after a failure: no chain is left with an image acquired)

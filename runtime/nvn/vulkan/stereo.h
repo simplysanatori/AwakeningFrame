@@ -40,6 +40,8 @@ bool stereo_eye_matrices(int eye, float V[16], float P[16]);
 // false: no output with eye cameras (or a LARECOMP_STEREO_TEST camera).
 bool stereo_eye_view_at(int eye, const float q[4], const float pos[3], const float fov[4], float follow_s, float V[16], float P[16],
                         bool *followed);
+// The rig's size when that eye's current output was rendered: metres a game unit. 0: none (no eye cameras, or a test camera)
+float stereo_eye_scale(int eye);
 // The rig's table at the latest latch (render thread): its anchor (world, game units: the table's centre on the floor),
 // whether the area is a room or a side view (the rig anchors to the camera zone there) and that zone's box (zone: one
 // was known). false: no latch with eye cameras yet. (The edge pass's round fade centres on the anchor.)

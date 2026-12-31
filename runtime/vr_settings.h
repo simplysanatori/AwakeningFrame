@@ -60,9 +60,18 @@ typedef struct {
 #define VRS_INBETWEEN_DEFAULT false
 #define VRS_AA_DEFAULT VRS_AA_OFF
 #endif
+// The Reprojection row, on the Steam Frame: the head correction (runtime/xr/xr_late.c, on there), Full. Elsewhere the
+// re-shown refreshes' redraws, off
+#if defined(__aarch64__) && defined(__linux__) && !defined(__ANDROID__)
+#define VRS_LATE 1
+#define VRS_RS_DEFAULT VRS_RS_POS
+#else
+#define VRS_LATE 0
+#define VRS_RS_DEFAULT VRS_RS_OFF
+#endif
 #define VR_DEFAULTS {.refresh = VRS_REFRESH_120, .layout = VRS_LAYOUT_SWITCH, .turn = VRS_TURN_SMOOTH, .follow = VRS_FOLLOW_SMOOTH, \
                      .height_cm = 0, .dist_cm = 80, .size_pct = 100, .tilt_deg = 30, .edge = VRS_EDGE_OFF, .scene = VRS_SCENE_OFF, .foveation = VRS_FOV_HIGH, .dynres = true, \
-                     .hud_dist = 2.0f, .hud_width = 2.2f, .inbetween = VRS_INBETWEEN_DEFAULT, .aa = VRS_AA_DEFAULT}
+                     .hud_dist = 2.0f, .hud_width = 2.2f, .reproj = VRS_RS_DEFAULT, .inbetween = VRS_INBETWEEN_DEFAULT, .aa = VRS_AA_DEFAULT}
 
 #ifdef __cplusplus
 extern "C" {

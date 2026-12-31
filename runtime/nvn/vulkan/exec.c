@@ -12041,6 +12041,8 @@ static int stereo_eyes(VkCommandBuffer cb, bool (*eye_target)(int, VkImage *, Vk
             scene_eye_post(&ep);
             stereo_eye_post(&ep);
             reproj_eye_post(&ep);
+            extern void late_eye_post(const StereoEyePost *e);  // (late.c: the depth every refresh's picture is moved with)
+            late_eye_post(&ep);
             fresh |= 1 << eye;
         }
         VkImage img;
@@ -12092,6 +12094,8 @@ static int stereo_eyes(VkCommandBuffer cb, bool (*eye_target)(int, VkImage *, Vk
         extern bool inbetween_takes_set(void);  // (LARECOMP_XR_INBETWEEN: the set's later refreshes are in-betweens)
         extern void reproj_eyes(bool new_outputs, const uint32_t filled[2][2]);  // (LARECOMP_XR_REPROJ: the set's re-shown refreshes)
         if (!inbetween_takes_set()) reproj_eyes(fresh == 3, filled);
+        extern void late_eyes(VkCommandBuffer cb, bool fresh);  // (LARECOMP_XR_LATE: the set's depth)
+        late_eyes(cb, fresh == 3);
     }
     return drawn;
 }

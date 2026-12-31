@@ -137,7 +137,7 @@ extern "C" void vr_tab_draw(float scale) {
              "GPU time.",
              v.reproj != VRS_RS_OFF && (bfi == 1 || bfi == 3) ? " Off while Black Frame Insertion is on." : "");
     grey(VRO_REPROJ);
-    if (opt_choice("Reprojection", &v.reproj, g_vr_rs_names, VRS_N_RS, VRS_RS_OFF, desc(VRO_REPROJ, note)))
+    if (opt_choice("Reprojection", &v.reproj, g_vr_rs_names, VRS_N_RS, VRS_RS_DEFAULT, desc(VRO_REPROJ, note)))
         changed(VRO_REPROJ);
     grey(VRO_INBETWEEN);
     if (opt_toggle("In-between Frames", &v.inbetween, VRS_INBETWEEN_DEFAULT,

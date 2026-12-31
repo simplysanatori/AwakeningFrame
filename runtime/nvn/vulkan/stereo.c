@@ -382,6 +382,14 @@ bool stereo_eye_matrices(int eye, float V[16], float P[16]) {
     return true;
 }
 
+float stereo_eye_scale(int eye) {
+#ifdef LARECOMP_HAVE_XR
+    return eye >= 0 && eye < 2 && g_out[eye].id && g_out[eye].rig.ok && g_test <= 0 ? g_out[eye].rig.rp.s : 0;
+#else
+    return (void)eye, 0;
+#endif
+}
+
 bool stereo_eye_view_at(int eye, const float q[4], const float pos[3], const float fov[4], float follow_s, float V[16], float P[16],
                         bool *followed) {
     if (followed) *followed = false;

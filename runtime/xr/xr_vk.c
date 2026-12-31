@@ -10,6 +10,7 @@
 #include "../rt.h"
 #include "xr_internal.h"
 #include "xr_input.h"
+#include "xr_late.h"
 #include "xr_pointer.h"
 
 // The Vulkan entry points the runtime gets (pfnGetInstanceProcAddr): its queue calls take the queue lock. SteamVR
@@ -17,6 +18,23 @@
 // vkQueueSubmit2), which the OpenXR spec does not list among the calls that need the queue synchronised, and holding
 // the lock over xrWaitFrame's wait would stall the recorder for most of each refresh. So the runtime's own queue calls
 // are locked one by one, whatever OpenXR call they come from. (One device: the real entry points dispatch by handle.)
+// With the head correction the session has a device and queue of its own (xr_late.c), and a lock of its own: the
+// recorder holds the game's for as long as a submission takes the driver.
+static pthread_mutex_t own_mu;
+static pthread_once_t own_once = PTHREAD_ONCE_INIT;
+static void own_init(void) {
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);  // (the runtime submits inside a call made under it)
+    pthread_mutex_init(&own_mu, &a);
+    pthread_mutexattr_destroy(&a);
+}
+void xr_queue_lock(void) {
+    if (!xr_late_on()) { vk_queue_lock(); return; }
+    pthread_once(&own_once, own_init);
+    pthread_mutex_lock(&own_mu);
+}
+void xr_queue_unlock(void) { xr_late_on() ? (void)pthread_mutex_unlock(&own_mu) : vk_queue_unlock(); }
 static PFN_vkQueueSubmit r_QueueSubmit;
 static PFN_vkQueueSubmit2 r_QueueSubmit2;
 static PFN_vkQueueWaitIdle r_QueueWaitIdle;
@@ -25,22 +43,22 @@ static PFN_vkQueuePresentKHR r_QueuePresentKHR;
 static PFN_vkDeviceWaitIdle r_DeviceWaitIdle;
 static PFN_vkGetDeviceProcAddr r_GetDeviceProcAddr;
 static VKAPI_ATTR VkResult VKAPI_CALL l_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) {
-    vk_queue_lock(); VkResult r = r_QueueSubmit(q, n, s, f); vk_queue_unlock(); return r;
+    xr_queue_lock(); VkResult r = r_QueueSubmit(q, n, s, f); xr_queue_unlock(); return r;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL l_QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f) {
-    vk_queue_lock(); VkResult r = r_QueueSubmit2(q, n, s, f); vk_queue_unlock(); return r;
+    xr_queue_lock(); VkResult r = r_QueueSubmit2(q, n, s, f); xr_queue_unlock(); return r;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL l_QueueWaitIdle(VkQueue q) {
-    vk_queue_lock(); VkResult r = r_QueueWaitIdle(q); vk_queue_unlock(); return r;
+    xr_queue_lock(); VkResult r = r_QueueWaitIdle(q); xr_queue_unlock(); return r;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL l_QueueBindSparse(VkQueue q, uint32_t n, const VkBindSparseInfo *b, VkFence f) {
-    vk_queue_lock(); VkResult r = r_QueueBindSparse(q, n, b, f); vk_queue_unlock(); return r;
+    xr_queue_lock(); VkResult r = r_QueueBindSparse(q, n, b, f); xr_queue_unlock(); return r;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL l_QueuePresentKHR(VkQueue q, const VkPresentInfoKHR *p) {
-    vk_queue_lock(); VkResult r = r_QueuePresentKHR(q, p); vk_queue_unlock(); return r;
+    xr_queue_lock(); VkResult r = r_QueuePresentKHR(q, p); xr_queue_unlock(); return r;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL l_DeviceWaitIdle(VkDevice d) {
-    vk_queue_lock(); VkResult r = r_DeviceWaitIdle(d); vk_queue_unlock(); return r;
+    xr_queue_lock(); VkResult r = r_DeviceWaitIdle(d); xr_queue_unlock(); return r;
 }
 // name's locked stand-in (real: its real entry point, stored), or real itself
 static PFN_vkVoidFunction locked(const char *name, PFN_vkVoidFunction real) {
@@ -93,12 +111,17 @@ VkPhysicalDevice xr_vk_physical_device(VkInstance inst) {
     return phys;
 }
 
-VkResult xr_vk_create_device(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, VkDevice *out) {
+static VkResult device_of_runtime(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, VkDevice *out) {
     XrVulkanDeviceCreateInfoKHR xi = {.type = XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR, .systemId = g_xr.sys,
                                       .pfnGetInstanceProcAddr = l_GetInstanceProcAddr, .vulkanPhysicalDevice = phys,
                                       .vulkanCreateInfo = ci};
     VkResult vr = VK_ERROR_INITIALIZATION_FAILED;
-    if (!XR_OK(p_xrCreateVulkanDeviceKHR(g_xr.inst, &xi, out, &vr))) return VK_ERROR_INITIALIZATION_FAILED;
+    return XR_OK(p_xrCreateVulkanDeviceKHR(g_xr.inst, &xi, out, &vr)) ? vr : VK_ERROR_INITIALIZATION_FAILED;
+}
+VkResult xr_vk_create_device(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, VkDevice *out) {
+    VkResult vr;
+    if (xr_late_devices(phys, ci, device_of_runtime, out, &vr)) return vr;  // (the session's own, and the game's)
+    vr = device_of_runtime(phys, ci, out);
     if (vr == VK_SUCCESS) g_xr.vdev = *out;
     return vr;
 }
@@ -108,9 +131,9 @@ VkResult xr_vk_create_device(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci
 void xr_drain_gpu(const char *before) {
     if (!g_xr.queue) return;
     uint64_t t0 = plat_now_ns();
-    vk_queue_lock();
+    xr_queue_lock();
     VkResult r = vkQueueWaitIdle(g_xr.queue);
-    vk_queue_unlock();
+    xr_queue_unlock();
     LOG("[xr] GPU idle before %s (%d, %.1f ms)\n", before, r, (plat_now_ns() - t0) / 1e6);
 }
 
@@ -152,9 +175,9 @@ void xr_chain_destroy(XrChain *c) {
         for (int e = 0; e < 2; e++) if (c->eye_view[i][e]) vkDestroyImageView(g_xr.vdev, c->eye_view[i][e], NULL);
     }
     if (c->sc) {
-        vk_queue_lock();
+        xr_queue_lock();
         XR_RT(p_xrDestroySwapchain(c->sc));
-        vk_queue_unlock();
+        xr_queue_unlock();
         atomic_store(&g_xr.chains, --room.live);
     }
     memset(c, 0, sizeof *c);
@@ -176,9 +199,9 @@ static bool chain_create(XrChain *c, const char *what, uint32_t w, uint32_t h, u
                                               XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT,
                                 .format = chain_fmt, .sampleCount = 1, .width = w, .height = h, .faceCount = 1,
                                 .arraySize = layers, .mipCount = 1};
-    vk_queue_lock();  // (a runtime may use the queue to set the images up: the mock does)
+    xr_queue_lock();  // (a runtime may use the queue to set the images up: the mock does)
     XrResult cr = XR_RT(p_xrCreateSwapchain(g_xr.session, &ci, &c->sc));
-    vk_queue_unlock();
+    xr_queue_unlock();
     create_result = cr, create_live = room.live;
     if (!xr_ok_(cr, "xrCreateSwapchain")) {
         LOG("[xr] no %s swapchain %ux%u, with %d there\n", what, w, h, room.live);
@@ -294,13 +317,18 @@ bool xr_chains_create(uint32_t hud_w, uint32_t hud_h) {
         LOG("[xr] Valve's render pass layer is loaded (VK_LAYER_VALVE_rpo): %s\n", g_xr.eye_layers
             ? "SteamVR adds a depth of its own to the eyes' pictures, two layers of one image (LARECOMP_XR_EYE_LAYERS=1)"
             : "one swapchain an eye, so SteamVR adds no depth of its own to the pictures");
-    while (!eyes_create(g_xr.eyes[0], false, g_xr.eye_layers) || !eyes_create(g_xr.eyes[1], false, g_xr.eye_layers)) {
-        for (int k = 0; k < 4; k++) xr_chain_destroy(&g_xr.eyes[k / 2][k % 2]);
+    // (the head correction: the game draws into images of ours, and the layers' own swapchains are one HUD and one picture
+    // for both eyes, whatever the pairs)
+    bool late = xr_late_on();
+    if (late && (eye_w[0] != eye_w[1] || eye_h[0] != eye_h[1] || !xr_late_images(chain_view_fmt, eye_w[0], eye_h[0], hud_w, hud_h))) return false;
+    while (late ? !eyes_create(xr_late_out(), false, g_xr.eye_layers)
+                : !eyes_create(g_xr.eyes[0], false, g_xr.eye_layers) || !eyes_create(g_xr.eyes[1], false, g_xr.eye_layers)) {
+        for (int k = 0; k < 4 && !late; k++) xr_chain_destroy(&g_xr.eyes[k / 2][k % 2]);
         if (!g_xr.eye_layers) return false;
         g_xr.eye_layers = false;
         LOG("[xr] the runtime makes no swapchains of two layers: one an eye\n");
     }
-    for (int p = 0; p < 2; p++) if (!xr_chain_create(&g_xr.hud[p], "HUD", hud_w, hud_h)) return false;
+    for (int p = 0; p < (late ? 1 : 2); p++) if (!xr_chain_create(late ? xr_late_hud() : &g_xr.hud[p], "HUD", hud_w, hud_h)) return false;
     if (g_xr.hud[0].count + g_xr.hud[1].count > XR_HUD_IMAGES) { LOG("[xr] HUD swapchains with more than %d images each\n", XR_HUD_IMAGES / 2); return false; }
     g_xr.pairs = 2;
     xr_pointer_create();  // (the menu laser's two images; without them the controller still clicks)
@@ -354,6 +382,7 @@ void xr_hud_info(XrChainInfo *hud) {
 
 void xr_chains_destroy(void) {
     xr_pointer_destroy();
+    xr_late_destroy();
     XrChain *cs[XR_PAIRS * (3 + 2 * XR_RESHOW_MAX)];
     int n = 0;
     for (int p = 0; p < XR_PAIRS; p++) {
@@ -366,10 +395,11 @@ void xr_chains_destroy(void) {
 
 // Acquire (under the queue lock: the runtime may use the queue in it) and wait for the next image.
 bool xr_chain_acquire(XrChain *c, uint32_t *index) {
+    if (!c->sc && c->count) return *index = 0, true;  // (ours, xr_late.c)
     XrSwapchainImageAcquireInfo ai = {.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    vk_queue_lock();
+    xr_queue_lock();
     XrResult r = XR_RT(p_xrAcquireSwapchainImage(c->sc, &ai, index));
-    vk_queue_unlock();
+    xr_queue_unlock();
     if (!xr_ok_(r, "xrAcquireSwapchainImage")) return false;
     XrSwapchainImageWaitInfo wi = {.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout = 100000000};
     for (int tries = 0;; tries++) {
@@ -381,10 +411,11 @@ bool xr_chain_acquire(XrChain *c, uint32_t *index) {
 }
 
 void xr_chain_release(XrChain *c) {
+    if (!c->sc) return;
     XrSwapchainImageReleaseInfo ri = {.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    vk_queue_lock();
+    xr_queue_lock();
     XrResult r = XR_RT(p_xrReleaseSwapchainImage(c->sc, &ri));
-    vk_queue_unlock();
+    xr_queue_unlock();
     xr_ok_(r, "xrReleaseSwapchainImage");
 }
 
@@ -707,7 +738,7 @@ bool xr_ib_ready(int k, uint64_t seq, uint32_t w, uint32_t h) {
 }
 
 bool xr_eye_size(uint32_t *w, uint32_t *h) {
-    if (!g_xr.eyes[0][0].sc) return false;
+    if (!g_xr.eyes[0][0].count) return false;
     *w = g_xr.eyes[0][0].w, *h = g_xr.eyes[0][0].h;
     return true;
 }

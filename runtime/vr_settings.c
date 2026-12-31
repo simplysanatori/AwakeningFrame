@@ -103,7 +103,9 @@ bool vr_settings_parse(const char *key, const char *val) {
     else if (!strcmp(key, "pointer_hand")) VR.pointer_hand = pick(k_hand, VRS_N_HAND, val, VRS_HAND_RIGHT);
     else if (!strcmp(key, "antialias")) VR.aa = pick(k_aa, VRS_N_AA, val, VRS_AA_DEFAULT);
     else if (!strcmp(key, "upscaler")) VR.upscale = pick(k_up, VRS_N_UP, val, VRS_UP_PLAIN);
-    else if (!strcmp(key, "reprojection")) VR.reproj = pick(k_rs, VRS_N_RS, val, VRS_RS_OFF);
+    // (the Frame's row is another thing since the head correction: an Off saved for the old redraws does not carry over)
+    else if (VRS_LATE && !strcmp(key, "reprojection")) ;
+    else if (!strcmp(key, VRS_LATE ? "head_correction" : "reprojection")) VR.reproj = pick(k_rs, VRS_N_RS, val, VRS_RS_DEFAULT);
     else if (!strcmp(key, "inbetween_frames")) VR.inbetween = atoi(val) != 0;
     else if (!strcmp(key, "black_frame_insertion")) VR.bfi = atoi(val) != 0;
     else return false;
@@ -122,7 +124,7 @@ void vr_settings_save(FILE *f) {
     fprintf(f, "vr_panel_distance = %.2f\nvr_panel_width = %.2f\n", VR.hud_dist, VR.hud_width);
     fprintf(f, "vr_pointer_hand = %s\n", k_hand[VR.pointer_hand]);
     fprintf(f, "vr_antialias = %s\nvr_upscaler = %s\n", k_aa[VR.aa], k_up[VR.upscale]);
-    fprintf(f, "vr_reprojection = %s\n", k_rs[VR.reproj]);
+    fprintf(f, VRS_LATE ? "vr_head_correction = %s\n" : "vr_reprojection = %s\n", k_rs[VR.reproj]);
     fprintf(f, "vr_inbetween_frames = %d\n", VR.inbetween);
     fprintf(f, "vr_black_frame_insertion = %d\n", VR.bfi);
 }

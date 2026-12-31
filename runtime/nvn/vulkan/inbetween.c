@@ -130,7 +130,7 @@ static _Atomic int g_want = -1;  // 0 off, else the mode (-1: the environment's,
 static void cfg_init(void) {
     cfg.init = true;
     const char *e = getenv("LARECOMP_XR_INBETWEEN");
-    int w = e ? atoi(e) : 0;
+    int w = e && !xr_late_on() ? atoi(e) : 0;  // (the head correction gives every refresh its picture)
     w = w < 0 ? 0 : w > 2 ? 2 : w;
     cfg.mode = w == 2 ? 2 : 1;
     int none = -1;
@@ -158,6 +158,7 @@ static void cfg_init(void) {
 
 void inbetween_set(int on) {
     if (!cfg.init) cfg_init();
+    if (xr_late_on()) on = 0;
     atomic_store(&g_want, on ? cfg.mode : 0);
     LOG("[inbetween] %s (VR settings)\n", on ? "on" : "off");
 }

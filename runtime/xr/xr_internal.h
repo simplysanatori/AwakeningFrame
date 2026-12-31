@@ -54,7 +54,7 @@ const char *xr_result_str(XrResult r);
 bool xr_ok_(XrResult r, const char *what);  // logs a failure; true when it succeeded
 
 typedef struct {
-    XrSwapchain sc;
+    XrSwapchain sc;         // (none: an image of ours, xr_late.c; acquire and release are nothing then)
     int64_t fmt;            // the swapchain's (sRGB) format
     VkFormat view_fmt;      // its UNORM twin
     uint32_t w, h, count;
@@ -97,6 +97,7 @@ typedef struct {
     XrTime vtime;           // the display time its views were located for
     XrTime vref;            // the latch's vsync target then (predict_time: the grid line the prediction counts from)
     bool alpha;             // its eye images carry alpha for passthrough (edge.c; the Table Edge can change between sets)
+    int depth;              // (LARECOMP_XR_LATE) the depth image drawn with its pictures, + 1 (0: none; xr_late.c)
     // (LARECOMP_XR_REPROJ, runtime/nvn/vulkan/reproj.c) the refreshes after its first, each with eye images of its own
     // drawn for that refresh's head pose: refresh k (1..rs_n) is due at grid0 + k periods. Each is its own submission
     // after the set's (rs_seq); the XR thread releases its images once that one is done, and a layer names them only then
@@ -157,7 +158,7 @@ typedef struct {
     // Vulkan
     VkInstance vinst;
     VkPhysicalDevice vphys;
-    VkDevice vdev;
+    VkDevice vdev;          // the session's (LARECOMP_XR_LATE: a second one, else the game's)
     uint32_t qfam;
     VkQueue queue;
     // One pair a set that is shown, waits or is made: a swapchain a layer names has no image acquired at xrEndFrame (the
@@ -271,8 +272,11 @@ int xr_refreshes_of(XrTime vref);
 // or in-between images: xr_set_grid)
 bool xr_grid_mode(void);
 
-// record.c: the queue's external synchronisation
+// record.c: the game's queue's external synchronisation. xr_vk.c: the session's queue's (the same one, but with a device of
+// its own)
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
+void xr_queue_lock(void);
+void xr_queue_unlock(void);
 uint64_t vk_completed_seq(void);  // (exec.c)
 uint64_t rec_submitted(void);     // (record.c) the latest submission handed to the driver

@@ -11,6 +11,7 @@
 #include "../rt.h"
 #include "../nvn/pace.h"
 #include "xr_input.h"
+#include "xr_late.h"
 #include "xr_pointer.h"
 #include "xr_internal.h"
 #include "hz_filter.h"
@@ -46,6 +47,7 @@ static struct {  // (XR thread; the presenting thread's fields under g_xr.mu)
     // skipped), the set before lit again (the late test, and a second in a row: a stall); flashes 1, 2, 3, 4, 5+ refreshes
     // after the one before; the lit refreshes' phase moved (a lead grown by one)
     uint64_t bfi_lit, bfi_dark, bfi_ib, bfi_again, bfi_on, bfi_late, bfi_unlit, bfi_skip, bfi_relit, bfi_stall, bfi_gap[5], bfi_rephase;
+    uint64_t late_held;  // (LARECOMP_XR_LATE) finished sets left waiting a refresh, the one shown still being read
     uint64_t bfi_black;  // dark refreshes shown with the black projection layer (LARECOMP_XR_BFI_DARK=black)
 } st;
 
@@ -70,8 +72,16 @@ static void reproj_init(void) {
                                                                : "drawn again for their head pose and the table's follow");
 }
 static _Atomic int g_bfi_armed;  // (xr_bfi_armed; the XR thread's)
+int xr_late_mode(void) {
+    reproj_init();
+    int m = __atomic_load_n(&g_reproj, __ATOMIC_ACQUIRE);
+    return m == XR_REPROJ_FOLLOW ? XR_REPROJ_POS : m == XR_REPROJ_FRESH ? XR_REPROJ_OFF : m;
+}
 int xr_reproj_mode(void) {
     reproj_init();
+    // (the head correction does it for every refresh, right before it; where that was wanted and is not to be had the
+    // row's choice was for it, not for these)
+    if (xr_late_on() || xr_late_failed()) return XR_REPROJ_OFF;
     // (Black Frame Insertion armed: the refreshes a redraw would be for show nothing, so none is made and their
     // swapchains are never created)
     if (atomic_load(&g_bfi_armed)) return XR_REPROJ_OFF;
@@ -153,7 +163,7 @@ float xr_display_hz(void) { return g_xr.display_hz; }
 // once is still held when the next frame's is done, and that one's xr_set_begin waited for it. On the desktop: at a lead of
 // 0 it was submitted 11 ms after its vsync, its in-between just on time; at a lead of 1, 22 ms after it, and the in-between
 // drawn 11 ms after its time, so predicted 11 ms less far ahead than the set's own image (docs/af/STEREO.md)
-static int set_depth(void) { return atomic_load(&g_xr.grid) > 0 && atomic_load(&g_uneven) && !xr_bfi_armed() && xr_pair_third() ? XR_QUEUE : 1; }
+static int set_depth(void) { return !xr_late_on() && atomic_load(&g_xr.grid) > 0 && atomic_load(&g_uneven) && !xr_bfi_armed() && xr_pair_third() ? XR_QUEUE : 1; }
 bool xr_set_begin(uint64_t timeout_ns, uint32_t *hud_index) {
     if (!xr_active() || g_xr.in_set) return false;
     int depth = set_depth();
@@ -350,6 +360,7 @@ void xr_release_completed(XrTime pdt) {
             break;
         }
         if (taken && pdt && (early || !p->grid0)) break;  // (one a refresh, but for a set whose own refresh this is)
+        if (xr_late_on() && !xr_late_idle(3000000)) { st.late_held++; break; }  // (the set shown is still being read)
         XrSet s = *p;
         xr_chain_release(&g_xr.hud[s.pair]);
         for (int i = 0; i < 2; i++) if (s.has_img[i]) xr_chain_release(&g_xr.eyes[s.pair][i]);
@@ -595,15 +606,15 @@ static XrCompositionLayerQuad eye_plane(const XrCompositionLayerProjectionView *
 static struct {
     struct { XrTime t; XrSpace space; XrView v, now; int kind; bool has_now; } q[VE_N];
     unsigned head;
-    struct { uint32_t n, bin[VE_BINS], shape; double deg, mm, max; } k[3], plain;
+    struct { uint32_t n, bin[VE_BINS], shape; double deg, mm, max; } k[4], plain;
     struct { uint32_t n, bin[VE_BINS]; double max; } step;
     float last[3];
     bool have_last;
 } ve;
-static float ve_bin(const uint32_t *bin, uint32_t n, float q) {
+static float ve_bin(const uint32_t *bin, uint32_t n, float q, double max) {  // (a bin's upper end, not above the largest)
     uint32_t sum = 0;
-    for (int i = 0; i < VE_BINS; i++) if ((sum += bin[i]) >= q * n) return 0.05f * (i + 1);
-    return 0.05f * VE_BINS;
+    for (int i = 0; i < VE_BINS; i++) if ((sum += bin[i]) >= q * n) return fmin(0.05 * (i + 1), max);
+    return max;
 }
 static void ve_add(uint32_t *bin, double *max, float deg) {
     bin[deg >= 0.05f * VE_BINS ? VE_BINS - 1 : (int)(deg / 0.05f)]++;
@@ -654,17 +665,17 @@ static void view_error(XrTime t, XrSpace space, const XrView *v, int kind) {
     if ((e->has_now = xr_locate_in(t, space, at))) e->now = at[0];
 }
 static void view_error_log(void) {
-    static const char *const name[3] = {"the game's own pictures", "in-betweens", "shown again"};
+    static const char *const name[4] = {"the game's own pictures", "in-betweens", "shown again", "moved to the head"};
     char s[640];
     int at = 0;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         if (ve.k[i].n)
             at += snprintf(s + at, sizeof s - at, "%s %u: %.2f deg on average, a tenth over %.2f, at most %.2f, %.1f mm, another shape %u; ", name[i],
-                           ve.k[i].n, ve.k[i].deg / ve.k[i].n, ve_bin(ve.k[i].bin, ve.k[i].n, 0.9f), ve.k[i].max, ve.k[i].mm / ve.k[i].n, ve.k[i].shape);
+                           ve.k[i].n, ve.k[i].deg / ve.k[i].n, ve_bin(ve.k[i].bin, ve.k[i].n, 0.9f, ve.k[i].max), ve.k[i].max, ve.k[i].mm / ve.k[i].n, ve.k[i].shape);
     if (at && ve.plain.n)
         LOG("[xr] off the head when shown: %sasked for at the refresh itself %.2f, a tenth over %.2f, %.1f mm; from one refresh to the "
-            "next a tenth over %.2f, at most %.2f\n", s, ve.plain.deg / ve.plain.n, ve_bin(ve.plain.bin, ve.plain.n, 0.9f),
-            ve.plain.mm / ve.plain.n, ve_bin(ve.step.bin, ve.step.n, 0.9f), ve.step.max);
+            "next a tenth over %.2f, at most %.2f\n", s, ve.plain.deg / ve.plain.n, ve_bin(ve.plain.bin, ve.plain.n, 0.9f, ve.plain.max),
+            ve.plain.mm / ve.plain.n, ve_bin(ve.step.bin, ve.step.n, 0.9f, ve.step.max), ve.step.max);
     memset(ve.k, 0, sizeof ve.k), memset(&ve.plain, 0, sizeof ve.plain), memset(&ve.step, 0, sizeof ve.step);
 }
 
@@ -700,7 +711,13 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
     }
     if (fs->shouldRender && g_xr.shown_any) {
         const XrSet *s = &g_xr.shown;
-        if (lit && s->views_ok && s->has_eye[0] && s->has_eye[1]) {
+        bool eyes = lit && s->views_ok && s->has_eye[0] && s->has_eye[1];
+        // (LARECOMP_XR_LATE) the pictures and the HUD come from the correction's own swapchains, drawn now for this refresh
+        const bool late = xr_late_on();
+        XrView late_views[2];
+        XrSpace late_space = s->space;
+        if (late && !xr_late_draw(s, eyes, fs->predictedDisplayTime, late_views, &late_space)) eyes = false;
+        if (eyes) {
             // the eye images for this refresh (LARECOMP_XR_REPROJ): the set's own, or those drawn for the refresh whose
             // display time is nearest this one's, each with the views it was drawn for; past the last one drawn (the next
             // set is late) the last one stays
@@ -722,7 +739,9 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
             kind = was.serial == s->serial && was.k == k ? 2 : k ? 1 : 0, was.serial = s->serial, was.k = k;
             XrView fresh[2];
             int mode = xr_reproj_mode();
-            if (k) {
+            if (late) {
+                views = late_views, ch = xr_late_out(), k = 0, kind = 3;
+            } else if (k) {
                 views = s->rs_views[k - 1], ch = g_xr.rs[s->pair][k - 1];
                 st.rs_drawn++;
             } else if (!new_set && mode == XR_REPROJ_FRESH && xr_locate_in(fs->predictedDisplayTime, s->space, fresh)) {
@@ -732,10 +751,10 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
                 st.rs_none++;
             }
             {   // (drawn for this refresh: its views were located for within half a period of its display time)
-                XrTime t = fs->predictedDisplayTime, for_t = k ? s->grid0 + k * s->period : views == fresh ? t : s->vtime;
+                XrTime t = fs->predictedDisplayTime, for_t = k ? s->grid0 + k * s->period : views == fresh || late ? t : s->vtime;
                 int64_t per = atomic_load(&g_xr.grid_period), d = t > for_t ? t - for_t : for_t - t;
                 uint64_t at = k ? s->rs_at[k - 1] : s->latch_ns;
-                double ahead = at && views != fresh ? (double)((int64_t)xr_plat_time(t) - (int64_t)at) / 1e6 : 0;
+                double ahead = at && views != fresh && !late ? (double)((int64_t)xr_plat_time(t) - (int64_t)at) / 1e6 : 0;
                 pthread_mutex_lock(&g_xr.mu);
                 g_own.all++, g_own.own += for_t && 2 * d < per, g_own.sum += ahead, g_own.sq += ahead * ahead;
                 pthread_mutex_unlock(&g_xr.mu);
@@ -785,7 +804,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
                     pv[i].pose.orientation = (XrQuaternionf){cy * q.x + sy * q.z, cy * q.y + sy * q.w, cy * q.z - sy * q.x, cy * q.w - sy * q.y};
                 }
             }
-            proj.space = s->space;
+            proj.space = late_space;
             // (LARECOMP_VR_EDGE=passthrough: the eye images carry premultiplied alpha, 0 in the void: runtime/nvn/vulkan/edge.c)
             if (s->alpha) proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             proj.viewCount = 2;
@@ -794,7 +813,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
             old_way = plane_m() > 0 && !plane_now(fs->predictedDisplayTime);
             if (plane_m() > 0 && !old_way && !s->alpha)
                 for (int i = 0; i < 2; i++) {
-                    plane[i] = eye_plane(&pv[i], s->space, i, plane_m());
+                    plane[i] = eye_plane(&pv[i], late_space, i, plane_m());
                     layers[n++] = (const XrCompositionLayerBaseHeader *)&plane[i];
                 }
         } else if (!lit && bfi_dark_black() && s->views_ok && !(s->alpha && bfi_room())) {
@@ -818,7 +837,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
         // (LARECOMP_XR_HUD=0, a test: no HUD / menu layer at all, to tell what is on it from what is in the eye images)
         static int hud_on = -1;
         if (hud_on < 0) hud_on = !getenv("LARECOMP_XR_HUD") || atoi(getenv("LARECOMP_XR_HUD")) != 0;
-        const XrChain *hc = &g_xr.hud[s->pair];
+        const XrChain *hc = late ? xr_late_hud() : &g_xr.hud[s->pair];
         float w = g_xr.quad_width, h = w * (float)hc->h / (float)hc->w;
         quad.space = g_xr.app;
         quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;  // (the stereo executor's HUD is transparent around the layout)
@@ -840,10 +859,10 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
     XrFrameEndInfo ei = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = fs->predictedDisplayTime,
                          .environmentBlendMode = blend ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE, .layerCount = n, .layers = layers};
     uint64_t t0 = plat_now_ns();
-    vk_queue_lock();
+    xr_queue_lock();
     uint64_t t1 = plat_now_ns();
     XrResult r = XR_RT(p_xrEndFrame(g_xr.session, &ei));
-    vk_queue_unlock();
+    xr_queue_unlock();
     uint64_t t2 = plat_now_ns();
     st.end_n++, st.end_sum_ns += t2 - t1;
     if (t2 - t1 > st.end_max_ns) st.end_max_ns = t2 - t1;
@@ -855,6 +874,8 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
 
 static void log_stats(double secs) {
     view_error_log();
+    xr_late_log();
+    if (st.late_held) LOG("[late] %llu finished pictures waited a refresh: the one before was still being read\n", (unsigned long long)st.late_held);
     pthread_mutex_lock(&g_xr.mu);
     LOG("[xr] %.0f s: %llu refreshes at %.0f Hz (%llu missed), %llu vsyncs, %llu sets shown (%.1f ms after submission), "
         "%llu refreshes re-showed a set, %llu waited for the GPU, %llu without layers; presenting: %llu waits (%.2f ms avg), "
@@ -1057,9 +1078,9 @@ static void *xr_thread(void *arg) {
         }
         XrFrameBeginInfo bi = {.type = XR_TYPE_FRAME_BEGIN_INFO};
         uint64_t t_begin = plat_now_ns();
-        vk_queue_lock();
+        xr_queue_lock();
         XrResult r = XR_RT(p_xrBeginFrame(g_xr.session, &bi));
-        vk_queue_unlock();
+        xr_queue_unlock();
         if (XR_FAILED(r)) { xr_ok_(r, "xrBeginFrame"); continue; }
         xr_update_app_space(fs.predictedDisplayTime);
         xr_input_pointer(fs.predictedDisplayTime);  // the menu laser at this refresh's display time, in the app space now
@@ -1105,7 +1126,7 @@ void xr_thread_stop(void) {
 
 // ---- start / stop (device.c)
 bool xr_start(VkQueue queue, uint32_t qfam, uint32_t hud_w, uint32_t hud_h, XrChainInfo *hud) {
-    g_xr.queue = queue;
+    if (!xr_late_on()) g_xr.queue = queue;  // (else the session's own, xr_late.c)
     g_xr.qfam = qfam;
     if (!xr_session_create() || !xr_chains_create(hud_w, hud_h)) return false;
     xr_hud_info(hud);
@@ -1125,4 +1146,5 @@ void xr_shutdown(void) {
     xr_chains_destroy();
     xr_session_destroy();
     LOG("[xr] session and instance destroyed\n");
+    xr_late_destroy_device();
 }

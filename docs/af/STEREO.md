@@ -275,6 +275,42 @@ the Field doubles as before. 90 Hz does not help there: the Field holds 30 fps.
 1 ms for the queue lock. `LARECOMP_XR_INFLIGHT=<n>` (stereo, off by default) waits after each submission until at
 most n older ones are on the GPU. It also stops the doubling, but at 30 fps, so it stays an experiment.
 
+## Head correction (`LARECOMP_XR_LATE`; `runtime/xr/xr_late.c`, `runtime/nvn/vulkan/late.c`; on on the Steam Frame, off elsewhere)
+
+The game makes 60 pictures a second, the display shows 90 or 120. A picture shown again sits where the head was when it was
+made: with the head turning, each edge is seen twice. The head correction gives every refresh a picture of its own. Just
+before a refresh the XR thread asks for the head's place at that refresh and draws the newest finished picture moved there,
+near things further than far ones. The game's speed does not matter to it: 60 into 120, 60 into 90, a dip to 30 and a
+paused game all get a picture a refresh. What moves in the game still moves at the game's rate.
+
+- **Two devices.** The move has to be done within a refresh, whatever the game has on the GPU. The session, its swapchains
+  and the move belong to a second `VkDevice` with one queue of global priority HIGH (made through the runtime, so the
+  session accepts it). The game keeps its own device, made without the runtime, and draws into images of its own that both
+  devices share (`VK_KHR_external_memory_fd`, opaque fd, dedicated memory). Measured on the Frame with the game's queue
+  full: done 1.3 ms after the submission (a tenth over 2.6), 110 ms on a second device of normal priority. A driver that
+  refuses the priority (NVIDIA's, on the desktop) leaves the correction off; `LARECOMP_XR_LATE=force` takes what there is,
+  for tests.
+- **The hand-over** needs no shared semaphore: the XR thread takes a set once the game's GPU work for it is done, as it
+  always did. The images change queue family to `VK_QUEUE_FAMILY_EXTERNAL` at the end of the game's frame. A set is replaced
+  only when no move still reads it (`xr_late_idle`).
+- **The depth** (`late_eyes`) is kept as 1 / distance along the view, in 1/m, at half the eye's size, R16F: it can be read
+  between pixels, and 0 is infinitely far. Of the four depths under a pixel the nearest counts, so the edge pixels of a near
+  thing, which carry some of its colour, move with it. Where nothing was drawn it is the table's floor.
+- **The move** searches along the head's sideways step for the point that lands on each pixel
+  (`LARECOMP_XR_LATE_ITER` reads, 2), then reads the picture with a Catmull-Rom filter (`LARECOMP_XR_LATE_SHARP=0`: the
+  plain bilinear one). What the head uncovers at the picture's border fades out over a twentieth of its width. What it
+  uncovers behind a near thing was never drawn: the neighbour's colour stands there, a few pixels wide at 60 FPS.
+- **Everything else** keeps its place. The HUD is a quad layer, copied into a swapchain of its own when a new set comes. The
+  re-shown refreshes' redraws and the in-between frames are off while the correction is on: every refresh has a picture
+  already, and the GPU time goes to the game.
+- **The menu.** The VR tab's Reprojection row switches it live: Off shows the picture as it is, Rotation corrects the head's
+  turn alone, Full and Full + Follow the head's place as well. The setting is `vr_head_correction` on the Frame.
+
+The log, every 5 s: `[late]` how many refreshes were moved, by how much, the GPU time and those not done in time; `[xr] off
+the head when shown` compares the pose each picture was moved to with where the head turned out to be ("moved to the head").
+`LARECOMP_XR_LATE_WAIT=1` adds the time from submission to done. It makes the XR thread wait, so never in a run that
+measures pace.
+
 ## Re-shown refreshes (`LARECOMP_XR_REPROJ`; `runtime/nvn/vulkan/reproj.c`, off by default)
 
 At 60 FPS on a 120 Hz display each set of eye images is shown on two refreshes (three at 90 Hz in the 30 FPS hold,
@@ -713,6 +749,8 @@ refreshes) and the phase moves.
 | `LARECOMP_VR_FIT=0`, `LARECOMP_GPU_CLOCK=0` | the Steam Frame's fit: off, as elsewhere; its GPU times as measured, not taken to the top clock (above) |
 | `LARECOMP_GPU_CLOCK_LOG=<n>`, `LARECOMP_GPU_CLOCK_DIR=<dir>` | the `[gpuclk]` line every n game frames; a test's folder in place of `/sys/class/devfreq` |
 | `LARECOMP_XR_INFLIGHT=<n>` | cap the submissions on the GPU behind the newest (off; above) |
+| `LARECOMP_XR_LATE=0\|1\|force` | the head correction: off, on where the driver gives a queue of high priority (default on the Steam Frame), on with any queue (tests); above |
+| `LARECOMP_XR_LATE_ITER=<n>`, `_SHARP=0`, `_WAIT=1` | its depth reads (2); the plain bilinear read; the time from submission to done in the log (slows the XR thread) |
 | `LARECOMP_XR_REPROJ=off\|fresh\|rot\|pos\|follow` | the refreshes that show a set again: as rendered (default), a fresh pose on the same images (a test), or drawn again for their own pose (above; the VR tab's Reprojection row) |
 | `LARECOMP_XR_REPROJ_SKIP=<px>`, `_ITER=<n>`, `_LOG=1` | no images below that much motion (0.25 px); the depth search's reads (3, at most 8); the `[reproj]` line (above) |
 | `LARECOMP_XR_REPROJ_MV=1`, `_RECT=1` | the redraw: both eyes in one multiview pass; only the eye's rendered size drawn, the layer naming that part (both off; above) |
