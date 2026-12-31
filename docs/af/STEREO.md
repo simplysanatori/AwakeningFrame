@@ -303,6 +303,9 @@ paused game all get a picture a refresh. What moves in the game still moves at t
 - **Everything else** keeps its place. The HUD is a quad layer, copied into a swapchain of its own when a new set comes. The
   re-shown refreshes' redraws and the in-between frames are off while the correction is on: every refresh has a picture
   already, and the GPU time goes to the game.
+- **Its cost** on the Frame at 120 Hz with eyes of 1680 x 1760: 1.5 ms of GPU a refresh (1.1 with the bilinear read), done
+  2.0 ms after the submission, 3.4 at most, while the game's frame of 9 ms runs. No refresh of 601 was late in any 5 s. The
+  draws interrupt the game's frame and count in its measured time, so Dynamic Resolution's budget is 11.5 ms with it, not 10.
 - **The menu.** The VR tab's Reprojection row switches it live: Off shows the picture as it is, Rotation corrects the head's
   turn alone, Full and Full + Follow the head's place as well. The setting is `vr_head_correction` on the Frame.
 

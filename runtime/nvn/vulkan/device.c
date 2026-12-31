@@ -2128,13 +2128,16 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
                     // LARECOMP_VR_HEADROOM=0: the old 14.5 ms.
                     static double b60 = -1;
                     if (b60 < 0) b60 = getenv("LARECOMP_VR_DYNRES_MS") ? atof(getenv("LARECOMP_VR_DYNRES_MS")) : vr_headroom() ? 10.0 : 14.5;
+                    // (LARECOMP_XR_LATE: the head correction's draws, 1.5 ms a refresh on the Frame, interrupt the frame and count
+                    // in its time; and SteamVR no longer waits behind the game's queue. Half of them is given back)
+                    double late60 = b60 + (xr_late_on() && b60 == 10.0 ? 1.5 : 0);
                     // (LARECOMP_XR_INBETWEEN, while made: each image of the frame gets one refresh, inbetween.c)
                     extern double inbetween_dynres_ms(double ms);
                     extern bool inbetween_width_in(VrWidthIn *in);  // (where the GPU's clock is known: its time at the top clock)
                     VrWidthIn in;
                     bool fit = inbetween_width_in(&in);
                     double f = output_scale_vr_factor(SDL_GetTicksNS() / 1e9, fit ? game_ms * gpu_clock_scale() : game_ms,
-                                                      inbetween_dynres_ms(xr_display_hz() < 100 && !pace_xr_free() ? 29.0 : b60), ew, fit ? &in : NULL);
+                                                      inbetween_dynres_ms(xr_display_hz() < 100 && !pace_xr_free() ? 29.0 : late60), ew, fit ? &in : NULL);
                     os.sx = sx = os.ax * f, os.sy = sy = os.ay * f;
                 }
                 crop[2] = (float)(u / os.ax), crop[3] = (float)(u / os.ay);  // (of the allocation: the present takes the drawn part)
