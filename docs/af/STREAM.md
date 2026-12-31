@@ -304,6 +304,10 @@ game's 7 x 7 and Full's 34 units.
   grass, rocks, signs, graves (`actor_scenery`). Enemies, people, items and triggers sleep. `LARECOMP_STREAM_SCENERY=1`
   leaves the scenery asleep too.
 
+Measured on the desktop (2026-12-30, heap touched in 2 MB pieces, the same warps with 49 and with 64 rooms): 1236 against
+1284 MB at Mabe Village, 1420 against 1516 MB after five level loads; 3 to 6.5 MB for each extra room. Draws per frame with
+Full at Mabe Village: 925 against 994.
+
 `LARECOMP_STREAM_ROOMS=<n>[,<reach>]` sets how many rooms each way (3 the game's, 4 is 9 x 9, up to 7) and Full's reach.
 `LARECOMP_STREAM_ROOMS_LOG=<n>[,1]` logs the rooms every n frames: how many, their loading states, which are awake, how far
 from the table's centre all is loaded. `LARECOMP_STREAM_WALK=<frame>:<x>:<z>[/<x>:<z>...]:<units per second>` carries Link

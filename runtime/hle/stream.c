@@ -327,8 +327,8 @@ static void rooms_apply(void) {
 }
 
 // A room the culling frustum touches: the game's callback sets the "in view" byte of its info (x1 points at it). With Full
-// drawing farther than before, a room past the reach it had stays out of view for the game (vr_cull_room_awake): drawn, but
-// its actors asleep.
+// drawing farther than before, a room past the reach it had stays out of view for the game (vr_cull_room_awake): asleep, all
+// but its scenery (actor_set_awake).
 static unsigned view_all, view_kept;  // (LARECOMP_STREAM_ROOMS_LOG)
 
 // A room that was loaded asleep: its actors start with that bit off and nobody calls actor_set_awake for them. Each such
