@@ -2,7 +2,7 @@
 
 The Legend of Zelda: Link's Awakening in VR, as a tabletop diorama, running natively on the Valve Steam Frame.
 It is a port of [LAS Recomp](https://github.com/peiikai/LASRecomp) by peiikai, the static recompilation of the 2019 Switch game.
-Version 0.1.1 is a pre-release: see the [known issues](docs/USER_GUIDE.md#known-issues).
+Version 0.4.0 is a pre-release: see the [known issues](docs/USER_GUIDE.md#known-issues).
 
 ## Features
 

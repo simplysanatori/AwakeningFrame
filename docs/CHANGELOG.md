@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.0 (December 2026)
+
+On the Frame:
+
+- The picture no longer doubles when you move your head. Every refresh is shown from where your head is. This is the **Reprojection** row, **Full** by default.
+- The game goes back to 60 FPS after a slow moment instead of staying at 30.
+
+VR:
+
+- **Fade Distance**, under **Table Edge**: how far out the world fades to black.
+- **Surroundings**: **Full** loads more of the island. **Low Quality** and **Full** draw as far as the game can at full speed.
+- **Table Edge**, **Fade** is round and ends the world evenly on every side.
+- No glow and no dark stripes past the drawn world with **Surroundings** on.
+- Menus, hearts and text stay sharp when the eye resolution drops.
+
+PC VR:
+
+- **In-between Frames** and **SMAA** are on by default. If you used an older version, turn them on in the **VR** tab.
+- No more stop with "out of memory for uploads" on PCs with little memory.
+- No dark line round Slime Eye's shadow.
+
+Fixes from upstream [LAS Recomp](https://github.com/peiikai/LASRecomp), ported over. They're Peiikai's work.
+
+- BowWow's teeth and eyes and the light in Moriblin Cave no longer go missing.
+- A lightning scorch stays on the ground when Link stands on it.
+- With the D-pad set to **Items**, the rupee count, the Seashell Sensor and the Ocarina's song are in the right place.
+- Randomizer: with **Shopsanity**, the shop sells arrows and bombs again.
+- **Import saves** can't mix two saves when it's cut off halfway, and the newest backup is never the one removed.
+- **Output** 5.1 plays in 5.1 on Linux, and is no longer too quiet on stereo.
+- Questions in the menus open on **Cancel**. **Reset to vanilla** also resets **Remove tilt-shift blur** and **Weather**.
+- Crash fixes: deleting the game files on the setup page, a keyboard key after the controller's left face button, and mods with broken text.
+
 ## 0.3.0 (December 2026)
 
 Fixes and features from upstream [LAS Recomp](https://github.com/peiikai/LASRecomp) since 0.6, ported over. All of it is Peiikai's work.

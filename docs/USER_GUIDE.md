@@ -19,9 +19,9 @@ You need your own game files and keys. No game data is in this repository or its
 
 ## Known issues
 
-Version 0.1.0 is a pre-release.
+Version 0.4.0 is a pre-release.
 
-- Fast head turns can show a double image.
+- PC VR: fast head turns can show a double image.
 - Fast-moving objects can look doubled. The game runs at 60 FPS on the 120 Hz display, so each frame shows twice.
 - The Fade and Passthrough table edges can flicker.
 - Surroundings (Low Quality, Backdrop and Full) is experimental and flickers.
@@ -113,7 +113,9 @@ Press **View** and **Menu** together to open LAS Recomp's menu. The VR tab is ne
 | Tilt | 0 to +50 degrees | 30 degrees |
 | Recentre Table | | |
 | Table Edge | Off, Fade, Passthrough | Off |
+| Fade Distance | 50% to 155%, to 190% with Surroundings on Full | 100%, more with Surroundings on |
 | Surroundings | Off, Low Quality, Backdrop, Full | Off |
+| Reprojection | Off, Rotation, Full, Full + Follow | Full |
 | Foveation | Off, Low, Medium, High | High |
 | Dynamic Resolution | Off, On | On |
 | Panel Distance | 0.8 to 4.0 m | 2.0 m |
@@ -122,7 +124,9 @@ Press **View** and **Menu** together to open LAS Recomp's menu. The VR tab is ne
 - **Refresh Rate.** 120 Hz plays at 60 FPS, each frame shown for two refreshes. 90 Hz plays at 30 FPS and asks less of the GPU. The Test choice plays at 60 FPS on 90 Hz, with less even motion.
 - **Follow Mode.** Smooth holds each room still and follows Link in the overworld. Room holds still until the camera changes room. Fixed never moves.
 - **Table Edge.** Off leaves black past the world. Fade ends the world in a soft round edge, in every room. Passthrough shows your room past the edge of the overworld.
-- **Surroundings.** Draws the overworld past the table. Low Quality and Backdrop are cheaper than Full.
+- **Fade Distance.** How far out the world fades to black. It needs Table Edge on Fade.
+- **Surroundings.** Draws the overworld past the table. Full goes as far as the game can draw at full speed. Low Quality and Backdrop are cheaper.
+- **Reprojection.** Moves the picture to where your head is on every refresh, so the world stays still when you move your head.
 - **Foveation.** Follows your eyes and draws what you aren't looking at in less detail. Without eye tracking, everything is drawn in full detail.
 - **Dynamic Resolution.** Lowers the resolution when the GPU can't keep up and raises it again when it can.
 
