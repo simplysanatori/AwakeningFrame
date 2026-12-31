@@ -208,23 +208,22 @@ static float *room_boxes(void) {  // the table in guest memory, NULL when it is 
     return ok ? t : NULL;
 }
 
-// More rooms for the Surroundings' Full (docs/af/SCENE.md). The box rooms are made in grows from the game's own in steps,
-// each once every room asked for is loaded, to FAR_MADE each way: a room that is being loaded can't be dropped again, so
-// asking for all of them at once would leave the near ones waiting behind the far ones (a level load, a warp, a slow
-// disk). It starts over from the game's own box after a level load and when loading falls behind. Full draws as far as
-// rooms are really loaded about the table, FAR_REACH at the most and never less than it did over the game's own rooms. Other
-// modes and the flat game keep the game's boxes.
-// LARECOMP_STREAM_ROOMS=0: the game's 7 x 7 and Full as it was; <made>[,<reach>]: the half-size of the box rooms are made in
-// and how far Full draws, units.
-#define FAR_MADE 54.0f
-#define FAR_REACH 48.0f
+// More rooms for the Surroundings' Full (docs/af/SCENE.md): 9 x 9 at the most where the game has 7 x 7, both boxes a room
+// larger on every side. The first grows from the game's own in steps, each once every room asked for is loaded: a room
+// that is being loaded can't be dropped again, so asking for all of them at once would leave the near ones waiting behind
+// the far ones (a level load, a warp, a slow disk). It starts over from the game's own box after a level load and when
+// loading falls behind. Full draws as far as rooms are really loaded about the table, far_reach at the most and never less
+// than it did over the game's own rooms. Other modes and the flat game keep the game's boxes.
+// LARECOMP_STREAM_ROOMS=0: the game's 7 x 7 and Full as it was; <n>[,<reach>]: n rooms each way from Link's (3: the game's,
+// 4: 9 x 9), and how far Full draws at the most, units.
+#define FAR_ROOMS 4
 #define FAR_STEPS 4
-#define KEEP_MORE 7.5f     // (each side) the game's own: 45 against 37.5, 36 against 30
 #define FAR_BEHIND 14      // rooms still loading: back to the game's own box
 #define FAR_GAP 8          // ticks without a pass over the rooms: a level load, or a pause
 #define LEVEL_W 240.0f     // the overworld
 #define LEVEL_H 192.0f
-static float far_made = FAR_MADE, far_reach = FAR_REACH;
+static int far_rooms = FAR_ROOMS;
+static float far_reach;
 static bool far_wide;      // (rooms_apply) the boxes are, or are about to be, larger than the game's
 
 // What the latest pass over the rooms found (rooms_seen): how many it wants that aren't loaded, and how far from the table's
@@ -232,7 +231,7 @@ static bool far_wide;      // (rooms_apply) the boxes are, or are about to be, l
 static struct { bool ran, box, moved; int had, rooms, waiting; float at[2], loaded, lo[2], hi[2]; } g_pass;
 // The level's rooms at the start of that pass. done: it has been through its loading states once. (A room that comes back
 // into view goes through them again to set its enemies and the like up anew; its ground and houses stay.)
-typedef struct { uint64_t room, info; bool done; } RoomHad;
+typedef struct { uint64_t room, info; bool done, shown; } RoomHad;  // (shown: rooms_show)
 static RoomHad g_have[256];
 static int g_nhave;
 static uint64_t g_level_mgr;
@@ -256,8 +255,9 @@ static void rooms_seen(Cpu *c) {
         for (; a < z && g_nhave < 256; a += 8) {
             uint64_t r = LD64(a);
             if (!r) continue;
-            RoomHad h = {r, LD64(r + 424), LD8(r + 29) >= 4};
-            for (int i = 0; i < nwas && !h.done; i++) h.done = was[i].room == r && was[i].info == h.info && was[i].done;
+            RoomHad h = {r, LD64(r + 424), LD8(r + 29) >= 4, false};
+            for (int i = 0; i < nwas; i++)
+                if (was[i].room == r && was[i].info == h.info) h.shown = was[i].shown && h.done, h.done |= was[i].done;
             g_have[g_nhave++] = h;
         }
         memset(&g_pass, 0, sizeof g_pass);
@@ -296,11 +296,11 @@ static void rooms_apply(void) {
     static float reach = SCENE_REACH_STOCK;
     if (on < 0) {
         const char *e = getenv("LARECOMP_STREAM_ROOMS");
-        on = !(e && atof(e) <= 0);
-        float a = 0, b = 0;
-        int n = e ? sscanf(e, "%f,%f", &a, &b) : 0;
-        if (n >= 1 && a >= 37.5f) far_made = a, far_reach = a - (FAR_MADE - FAR_REACH);
-        if (n >= 2 && b >= 10) far_reach = b;
+        int n = FAR_ROOMS;
+        float r = 0;
+        if (e) sscanf(e, "%d,%f", &n, &r);
+        on = n > 0, far_rooms = n < 3 ? 3 : n > 7 ? 7 : n;
+        far_reach = r >= 10 ? r : 12.0f * far_rooms - 6;  // (the first box's half, north and south: rooms are 12 deep)
     }
     float *t = room_boxes();
     if (!t || !on) return;
@@ -314,9 +314,9 @@ static void rooms_apply(void) {
     // (with no pass the game's own sizes stand ready: a level load takes the second box for both)
     float want[4], k = gap > FAR_GAP ? 0 : (float)step / FAR_STEPS;
     memcpy(want, box_stock[FIELD_ROW], sizeof want);
-    for (int i = 0; i < 2; i++) {
-        want[i] += k * fmaxf(2 * far_made - want[i], 0);
-        if (wide && gap <= FAR_GAP) want[i + 2] = fmaxf(2 * (far_made + KEEP_MORE), want[i + 2]);
+    for (int i = 0; i < 4; i++) {
+        float more = 2.0f * (far_rooms - 3) * (i & 1 ? 12 : 15);
+        want[i] += i < 2 ? k * more : wide && gap <= FAR_GAP ? more : 0;
     }
     if (memcmp(t + 4 * FIELD_ROW, want, sizeof want)) memcpy(t + 4 * FIELD_ROW, want, sizeof want);
     far_wide = far_ && gap <= FAR_GAP;
@@ -330,6 +330,25 @@ static void rooms_apply(void) {
 // drawing farther than before, a room past the reach it had stays out of view for the game (vr_cull_room_awake): drawn, but
 // its actors asleep.
 static unsigned view_all, view_kept;  // (LARECOMP_STREAM_ROOMS_LOG)
+
+// A room that was loaded asleep: its actors start with that bit off and nobody calls actor_set_awake for them. Each such
+// room is put to sleep once more, as the game does it (a function object on the guest's stack, for each actor of the
+// group), so the scenery in it gets its bit.
+static void rooms_show(Cpu *c) {
+    if (ENV("LARECOMP_STREAM_SCENERY")) return;
+    for (int i = 0; i < g_nhave; i++) {
+        uint64_t r = g_have[i].room, g = LD64(r + 440);
+        if (!g || LD8(r + 29) != 4) continue;
+        if (LD8(g + 320)) { g_have[i].shown = false; continue; }  // (awake: the game's own call comes when it goes to sleep)
+        if (g_have[i].shown) continue;
+        g_have[i].shown = true;
+        uint64_t sp = c->sp, f = (sp - 0x40) & ~15ull;
+        ST64(f, GA(ACTOR_SET_AWAKE_VTABLE)), ST64(f + 8, 0), ST64(f + 32, f);
+        c->sp = f, c->x[0] = g, c->x[1] = f;
+        guest_call(c, GA(ACTOR_GROUP_EACH));
+        c->sp = sp;
+    }
+}
 
 // Outside a level load the game moves one loading room on per frame (the count at 0x7000852d4c), the first in its list
 // (nearest first): its files, then its actors, then the next room. That is about as fast as Link walks for the game's own
@@ -363,12 +382,35 @@ static void room_in_view(Cpu *c) {
     bool aw = vr_cull_room_awake(b, b + 4);
     view_all++, view_kept += aw;
     if (aw || vr_cull_far_reach() <= SCENE_REACH_STOCK) ST8(in + 193, 1);
-    if (far_wide && g_pass.ran && !g_pass.moved) g_pass.moved = true, rooms_move_on(c, g_level_mgr);  // (once a pass, the rooms chosen)
+    if (far_wide && g_pass.ran && !g_pass.moved) g_pass.moved = true, rooms_move_on(c, g_level_mgr), rooms_show(c);  // (once a pass, the rooms chosen)
     c->x[0] = 0;
 }
 
+// What a sleeping room still shows. Putting a room to sleep calls this for each of its actors: it clears the bit in the
+// actor's flags without which it neither runs nor is drawn, the ground (MapStatic) included. In the overworld with the
+// larger boxes the scenery stays awake, so a far room is there to see; enemies, people, items, triggers and whatever moves
+// sleep as before. The types are the game's own numbers (its table of names is at 0x7001bcc8e8, 88 bytes each).
+static bool actor_scenery(uint16_t type) {
+    switch (type) {
+    case 0x185: case 0x1f8: case 0x245:                                      // MapStatic, MapFixture, MapSkySea
+    case 0x0b5: case 0x0b6: case 0x25f: case 0x0b8: case 0x0e9: case 0x188:  // ObjLawn, Grass, Grass2x2, Rock, Cactus, DesertBone
+    case 0x0bb: case 0x0bc: case 0x0be: case 0x0c0: case 0x0c2: case 0x1be:  // ObjTree, PalmTree, TabahlTree, SpeakTree, DesertTree, CastleCrowlyTree
+    case 0x0c3: case 0x0c7: case 0x0cb: case 0x0cc: case 0x0d2: case 0x0d3:  // ObjSignboard, Weathercock, Grave, GhostsGrave, FieldOwlStatue, MarthaStatue
+    case 0x0e4: case 0x0e5:                                                  // ObjEaglesTower, WindFishsEgg
+        return true;
+    }
+    return false;
+}
+static void actor_set_awake(Cpu *c) {  // x0: the callback's object, the byte at +8 awake or not; x1 points at the actor
+    uint64_t f = c->x[0], a = LD64(c->x[1]);
+    bool keep = far_wide && !LD8(f + 8) && actor_scenery(LD16(a + 160));
+    if (keep) ST8(f + 8, 1);
+    dispatch_lookup(GA(ACTOR_SET_AWAKE))(c);
+    if (keep) ST8(f + 8, 0);
+}
+
 // LARECOMP_STREAM_ROOMS_LOG=<n>: every n frames the level's room objects: loaded, wanted, in the culling frustum ("view"),
-// awake (their actors run), and the block they span; LARECOMP_STREAM_ROOMS_LOG=<n>,1: each room too.
+// awake (their actors run), and the block they span; LARECOMP_STREAM_ROOMS_LOG=<n>,1: each room too, with its number of actors.
 static void rooms_log(uint64_t frame) {
     static int every = -1, each;
     if (every < 0) {
@@ -418,7 +460,9 @@ static void rooms_log(uint64_t frame) {
         if (row < lo[1]) lo[1] = row;
         if (row > hi[1]) hi[1] = row;
         if (on && k < sizeof aw - 8) k += (size_t)snprintf(aw + k, sizeof aw - k, " %02d%c", row + 1, 'A' + col);
-        if (each && kr < sizeof rs - 24) kr += (size_t)snprintf(rs + kr, sizeof rs - kr, " %02d%c:s%d%s%s%s", row + 1, 'A' + col, s, w ? "w" : "", v ? "v" : "", on ? "a" : "");
+        // (the actors its group holds: two lists' counts less those on their way out, as main+0x854d80 adds them up)
+        long actors = g ? (long)(LD64(g + 40) + LD64(g + 80) - LD64(g + 120)) : 0;
+        if (each && kr < sizeof rs - 32) kr += (size_t)snprintf(rs + kr, sizeof rs - kr, " %02d%c:s%d%s%s%s/%ld", row + 1, 'A' + col, s, w ? "w" : "", v ? "v" : "", on ? "a" : "", actors);
     }
     LOG("[rooms] f%llu reach %.1f %d rooms, block %c%02d-%c%02d (%d x %d), loaded within %.1f (least %.1f at %.1f, %.1f), wanted %d, view %d (%u of %u frustum hits), state 0:%d 1:%d 2:%d 3:%d 4:%d 5+:%d, awake %d:%s\n",
         (unsigned long long)frame, vr_cull_far_reach(), n, 'A' + lo[0], lo[1] + 1, 'A' + hi[0], hi[1] + 1, hi[0] - lo[0] + 1, hi[1] - lo[1] + 1,
@@ -473,6 +517,7 @@ static void walk_tick(uint64_t frame) {
 void stream_tick(uint64_t frame) {  // (the game thread, once per frame)
     hook_slot(GA(LEVEL_ROOM_CREATE_SLOT), GA(LEVEL_ROOM_CREATE), "<room create>", rooms_seen);
     hook_slot(GA(LEVEL_ROOM_IN_VIEW_SLOT), GA(LEVEL_ROOM_IN_VIEW), "<room in view>", room_in_view);
+    if (!ENV("LARECOMP_STREAM_SCENERY")) hook_slot(GA(ACTOR_SET_AWAKE_SLOT), GA(ACTOR_SET_AWAKE), "<actor awake>", actor_set_awake);  // (set: off)
     walk_tick(frame);
     rooms_apply();
     g_pass.ran = false;

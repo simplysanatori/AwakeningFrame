@@ -7,10 +7,10 @@ How the overworld is loaded and what limits it: `docs/af/STREAM.md`.
 
 ## What is in memory
 
-The game keeps the 7 x 7 rooms around Link's room resident (`STREAM.md`); rooms are 15 x 12 units. Everything in that
-block is loaded and only culled on the CPU, once per frame, with the table's own culling camera (`STREAM.md` "What the
-table draws"). So a reach of up to 3 rooms needs nothing loaded: 36 units north and south of Link and 45 east and west at
-the least, wherever he stands in his room. Past that nothing exists until he gets closer.
+The game keeps up to 7 x 7 rooms around Link loaded (`STREAM.md` "What picks the rooms"); rooms are 15 x 12 units.
+Everything in that block is only culled on the CPU, once per frame, with the table's own culling camera (`STREAM.md` "What
+the table draws"). Past it nothing exists until he gets closer. With Full on the overworld the block grows to 9 x 9
+(`STREAM.md` "More rooms for the Surroundings' Full").
 
 ## The modes (`LARECOMP_VR_SCENE`, ini `vr_surroundings`)
 
@@ -19,13 +19,14 @@ the least, wherever he stands in his room. Past that nothing exists until he get
 | Off | `off` | the table's culling camera (`STREAM.md`: +-22.3 x +-23.6 units about the centre, the eyes' frusta) |
 | Low Quality | `low` | the same camera out to 28 units on every side, live; the draws past the table shaded in 2 x 2 fragments |
 | Backdrop | `backdrop` | the table as Off live; the rest from a still picture taken now and then (below) |
-| Full | `full` | the same camera out to 34 units on every side, live: as far as the rooms in memory always reach |
+| Full | `full` | the same camera out to 42 units on every side, live, or as far as rooms are loaded just then (34 at the least) |
 
 The row is live (`vr_scene_set_mode`).
 
 Low and Full:
-- the table's culling camera (`table_fit`) takes a square of 28 or 34 units about the table's centre in place of the
-  footprint, cut to what both eyes see of it like the footprint is. `LARECOMP_VR_SCENE_REACH=<low>[,<full>]` sets the two;
+- the table's culling camera (`table_fit`) takes a square of 28 or 34 to 42 units about the table's centre in place of the
+  footprint, cut to what both eyes see of it like the footprint is. `LARECOMP_VR_SCENE_REACH=<low>[,<full>]` sets the two
+  (Full's then stays as given);
 - ring draws (`STREAM.md`): what lies past the footprint goes into the eyes' colour passes only, not into the depth
   pre-pass and not into the 704 x 396 pass (`LARECOMP_VR_RING_LOWRES=1`: there too). It casts shadows as with Off,
   except what lies beside the game's shadow map, which holds about 47 units round Link: nothing in it can change the map;
@@ -163,7 +164,7 @@ a frame (the shadow map's and both eyes') against Off, Low and Full: Mabe 1.07 a
 Animal Village 1.18 and 1.32. GPU time on the Frame is not measured yet.
 
 How far each reaches without Table Edge Fade, east and west x north and south of the table's centre: Off 22 x 24 units, the
-box before 37.5 x 30, Low 28 x 28, Full 34 x 34. So Full draws less far to the sides than the box did, and Low less far
+box before 37.5 x 30, Low 28 x 28, Full 34 x 34 (up to 42 since 2026-12-30). So Full draws less far to the sides than the box did, and Low less far
 all round: the box was past what the game thread could carry at 60 FPS.
 
 ### The box modes before that, and Backdrop
