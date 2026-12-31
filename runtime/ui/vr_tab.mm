@@ -15,6 +15,7 @@ extern "C" {
 #include "../vr_settings.h"
 bool xr_wanted(void) __attribute__((weak));  // (VR builds only)
 bool xr_input_touch(void) __attribute__((weak));  // (VR builds only: Touch controllers in use)
+bool edge_fade_on(void) __attribute__((weak));  // (VR builds only: Table Edge is Fade, the environment's too)
 int xr_bfi_state(void) __attribute__((weak));  // (VR builds only: Black Frame Insertion off, flashing, waiting for 120 Hz, waiting at 30 FPS)
 }
 
@@ -112,6 +113,21 @@ extern "C" void vr_tab_draw(float scale) {
                    desc(VRO_EDGE, "What fills the space past the world. Fade softens the world into darkness around Link, "
                                   "Passthrough shows your room.")))
         changed(VRO_EDGE);
+    {
+        bool fade = edge_fade_on ? edge_fade_on() : v.edge == VRS_EDGE_FADE;
+        int def = vr_fade_default_pct(), max = vr_fade_max_pct();
+        int pct = v.fade_distance ? v.fade_distance : def;
+        if (pct > max) pct = max;
+        opt_child_begin(fade);
+        if (vr_opt_overridden(VRO_FADE)) opt_disable_next();
+        else if (!fade) opt_disable_next(), opt_needs_next("Table Edge", "Fade");
+        if (opt_int("Fade Distance", &pct, VRS_FADE_MIN, max, VRS_FADE_STEP, def, "%d%%",
+                    desc(VRO_FADE, "How far out the world fades to black."))) {
+            v.fade_distance = pct == def ? 0 : pct;  // (back on the default: not set, the fade as it is)
+            changed(VRO_FADE);
+        }
+        opt_child_end();
+    }
     grey(VRO_SCENE);
     if (opt_choice("Surroundings", &v.scene, g_vr_scene_names, VRS_N_SCENE, VRS_SCENE_OFF,
                    desc(VRO_SCENE, "Shows the world around the table. Low Quality and Full run best at 90 Hz.")))

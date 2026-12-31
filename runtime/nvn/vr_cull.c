@@ -124,6 +124,19 @@ static _Atomic float g_ex, g_ez, g_tmax, g_ring;
 static _Atomic float g_reach;
 static float scene_table(void) { return atomic_load(&g_reach); }
 float vr_cull_far_reach(void) { return C.init ? scene_table() : 0.0f; }
+// (Fade Distance, vr_cull.h) how far a set fade asks the table's culling to reach; 0: not
+static _Atomic float g_fade_want;
+static float box_reach(void) { return fminf(15.0f * (C.rooms + 0.5f), 12.0f * (C.rooms + 0.5f)); }
+static bool table_follows(void) { return C.table && C.mode == VR_CULL_FIT && !C.given_ex; }
+static float surroundings_table(int m) {  // the table culling's reach the Surroundings' mode asks for
+    bool far_ = C.far_ && table_follows() && (m == VR_SCENE_LOW || m == VR_SCENE_FULL);
+    return far_ ? C.reach[m == VR_SCENE_FULL] : 0.0f;
+}
+static float wanted_table(int m) {  // and with the fade's. Backdrop draws past the table itself: nothing to add
+    bool can = table_follows() && m != VR_SCENE_BACKDROP && (m == VR_SCENE_OFF || C.far_);
+    float want = atomic_load(&g_fade_want);  // (up to VR_FADE_NORMAL the footprint has it: no reach, no ring draws)
+    return fmaxf(surroundings_table(m), can && want > VR_FADE_NORMAL ? want : 0.0f);
+}
 static void scene_params(bool wide) {  // the box, tangent cap and ring margin: wide (Low, Full, Backdrop capturing) or not
     float r = C.rooms;
     if (scene_table() > 0) wide = false;
@@ -133,8 +146,7 @@ static void scene_params(bool wide) {  // the box, tangent cap and ring margin: 
     atomic_store(&g_ring, C.given_ring ? C.env_ring : wide ? 4.0f : scene_table() > 0 ? 0.01f : C.env_ring);
 }
 static void scene_apply(int m) {
-    bool far_ = C.far_ && !C.given_ex && C.mode == VR_CULL_FIT && (m == VR_SCENE_LOW || m == VR_SCENE_FULL);
-    atomic_store(&g_reach, far_ ? C.reach[m == VR_SCENE_FULL] : 0.0f);
+    atomic_store(&g_reach, wanted_table(m));
     scene_params(m == VR_SCENE_LOW || m == VR_SCENE_FULL);  // (Backdrop: narrow until scene.c asks for a capture)
     atomic_store(&g_scene, m);
 }
@@ -144,6 +156,27 @@ void vr_scene_set_mode(int m) {
     static const char *const nm[VR_SCENE_N] = {"off", "low", "backdrop", "full"};
     LOG("[scene] mode %s (VR settings; was %s)\n", nm[m], nm[atomic_load(&g_scene)]);
     scene_apply(m);
+}
+float vr_cull_fade_max(void) {
+    if (!C.init) init();
+    return atomic_load(&g_scene) == VR_SCENE_BACKDROP ? box_reach() : C.reach[1];
+}
+float vr_cull_fade_reach(float want, bool *follows) {
+    if (!C.init) init();
+    int m = atomic_load(&g_scene);
+    want = want > 0 ? fminf(want, vr_cull_fade_max()) : 0.0f;
+    atomic_store(&g_fade_want, want);
+    if (wanted_table(m) != scene_table()) scene_apply(m);
+    if (follows) *follows = table_follows() && (m == VR_SCENE_OFF || m == VR_SCENE_BACKDROP || C.far_);
+    return want;
+}
+float vr_cull_surroundings_reach(void) {
+    if (!C.init) init();
+    int m = atomic_load(&g_scene);
+    float t = surroundings_table(m);
+    if (t > 0) return t;
+    if (m != VR_SCENE_OFF && !C.given_ex) return box_reach();
+    return C.env_ex > 0 && C.env_ez > 0 ? fminf(C.env_ex, C.env_ez) : 0.0f;
 }
 // (scene.c, Backdrop) the frames it captures the surroundings from are culled and drawn as Full
 void vr_scene_backdrop_wide(bool on) {
@@ -158,9 +191,8 @@ int vr_scene_mode(void) {
 // Backdrop draw (Backdrop between its captures too), else LARECOMP_VR_CULL_EXTENT's
 float vr_cull_scene_reach(void) {
     if (!C.init) init();
-    float r = C.rooms;
     if (scene_table() > 0) return scene_table();
-    if (atomic_load(&g_scene) != VR_SCENE_OFF && !C.given_ex) return fminf(15.0f * (r + 0.5f), 12.0f * (r + 0.5f));
+    if (atomic_load(&g_scene) != VR_SCENE_OFF && !C.given_ex) return box_reach();
     float ex = atomic_load(&g_ex), ez = atomic_load(&g_ez);
     return ex > 0 && ez > 0 ? fminf(ex, ez) : 0.0f;
 }

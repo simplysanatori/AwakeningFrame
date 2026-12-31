@@ -49,6 +49,7 @@ static struct {
     bool smooth_all;           // LARECOMP_VR_EDGE_SMOOTH=all: with Table Edge off too, the blocks smoothed (no fade)
     bool fit;                  // fade, overworld: fitted inside the floor the culling draws (LARECOMP_VR_EDGE_FIT=0: not)
     float black;               // fade, overworld fit: black past this at the most (LARECOMP_VR_EDGE_BLACK; radius + width)
+    bool black_given;          // (that variable is set: the VR tab's Fade Distance is greyed out and not used)
     bool aa_ab;                // LARECOMP_VR_EDGE_AA=ab, a test: 0 and 1 in turn, 2 s each (before / after and GPU time in one run)
     int aa;                    // fade: the outlines blended (LARECOMP_VR_EDGE_AA): 0 no, 1 where the fade darkens or the void is, 2 all, -1 by the GPU
     bool border;               // fade, overworld: round off at the world's own end too (LARECOMP_VR_EDGE_BORDER=0: not)
@@ -120,7 +121,8 @@ static void cfg_init(void) {
     cfg.fit = !((e = getenv("LARECOMP_VR_EDGE_FIT")) && atoi(e) == 0);
     // LARECOMP_VR_EDGE_BLACK=<units>: the fitted fade (overworld) black past this at the most, its width 40% of it as
     // always: a smaller round table for less to draw (the culling follows it, vr_cull_note_fade). Default radius + width
-    cfg.black = (e = getenv("LARECOMP_VR_EDGE_BLACK")) && atof(e) > 0 ? (float)atof(e) : cfg.radius + cfg.width;
+    cfg.black_given = (e = getenv("LARECOMP_VR_EDGE_BLACK")) && atof(e) > 0;
+    cfg.black = cfg.black_given ? (float)atof(e) : cfg.radius + cfg.width;
     cfg.round = !(e = getenv("LARECOMP_VR_EDGE_ROUND")) || atoi(e) != 0;
     cfg.border = !(e = getenv("LARECOMP_VR_EDGE_BORDER")) || atoi(e) != 0;
     cfg.still = (e = getenv("LARECOMP_VR_EDGE_STILL")) && atof(e) >= 0 ? fminf((float)atof(e), 0.5f) : FADE_STILL;
@@ -162,6 +164,17 @@ bool edge_woods_fog_hidden(void) {
     return !keep;
 }
 
+bool edge_fade_on(void) { return edge_mode() == EDGE_FADE; }
+
+// The VR tab's Fade Distance (percent of VR_FADE_NORMAL; 0: not set, the fade as it was). Read per eye.
+static int g_fade_pct = -1;
+void edge_set_fade_distance(int pct) { __atomic_store_n(&g_fade_pct, pct > 0 ? pct : 0, __ATOMIC_RELEASE); }
+static float fade_distance(void) {  // the black distance it asks for, units; 0: none
+    int p = __atomic_load_n(&g_fade_pct, __ATOMIC_ACQUIRE);
+    if (p < 0) p = g_settings.vr.fade_distance, edge_set_fade_distance(p);
+    return cfg.black_given ? 0.0f : VR_FADE_NORMAL * (float)p / 100.0f;
+}
+
 // The VR tab's Table Edge (runtime/vr_settings.c; VRS_EDGE_OFF / FADE / PASSTHROUGH = black, fade, passthrough).
 static _Atomic bool g_mode_changed;
 void edge_set_mode(int vrs) {
@@ -170,7 +183,7 @@ void edge_set_mode(int vrs) {
     EdgeMode old = edge_mode();
     if (old == k[vrs]) return;
     __atomic_store_n(&g_mode, (int)k[vrs], __ATOMIC_RELEASE), g_mode_changed = true;
-    if (k[vrs] != EDGE_FADE) vr_cull_note_fade(0);  // (the table's culling: no fade to follow now)
+    if (k[vrs] != EDGE_FADE) vr_cull_note_fade(0), vr_cull_fade_reach(0, NULL);  // (the table's culling: no fade to follow now)
     LOG("[edge] mode %s (VR settings; was %s)\n", vrs == 0 ? "black" : vrs == 1 ? "fade" : "passthrough",
         old == EDGE_BLACK ? "black" : old == EDGE_FADE ? "fade" : old == EDGE_PASSTHROUGH ? "passthrough" : old == EDGE_FOG ? "fog" : "gradient");
 }
@@ -1008,7 +1021,7 @@ static float drawn_dist(const float q[4][2], float x, float z, int near, float a
     }
     return m;
 }
-static bool fade_fit(int eye, const float q[4][2], float c[3], float *r, float *w, bool *cut) {
+static bool fade_fit(int eye, const float q[4][2], float cap, float c[3], float *r, float *w, bool *cut) {
     static struct { bool ok; float off[2], rb, anchor[2]; double t; } f;
     int near = 0;
     float ln = 1e9f;
@@ -1024,7 +1037,7 @@ static bool fade_fit(int eye, const float q[4][2], float c[3], float *r, float *
                 float sc = m - 0.25f * sqrtf(ox * ox + oz * oz);
                 if (sc > best) best = sc, bo[0] = ox, bo[1] = oz, bin = m;
             }
-        float rb = fmaxf(fminf(fminf(cfg.radius + cfg.width, cfg.black), bin - FADE_FIT_MARGIN), FADE_MIN_BLACK);
+        float rb = fmaxf(fminf(cap, bin - FADE_FIT_MARGIN), FADE_MIN_BLACK);
         double now = plat_now_ns() / 1e9;
         float jump = hypotf(c[0] - f.anchor[0], c[2] - f.anchor[1]);
         if (!f.ok || now - f.t > 0.5 || jump > 3.0f) f.off[0] = bo[0], f.off[1] = bo[1], f.rb = rb;  // (a new place: no glide)
@@ -1070,6 +1083,11 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
     // opened wide and the box limits what is drawn, so the fit to the frustum's floor is left out
     static int r_given = -1;
     if (r_given < 0) r_given = getenv("LARECOMP_VR_EDGE_RADIUS") != NULL;
+    // (Fade Distance set: dist) black that far from the table's centre, clear to 60% of it, whatever the Surroundings; the
+    // table's culling is asked to reach there. Told before the reach is read: without it, the reach is theirs alone
+    float dist = mode == EDGE_FADE ? fade_distance() : 0.0f;
+    bool follows = false;
+    float black = vr_cull_fade_reach(ow == 1 ? dist : 0.0f, &follows);
     float reach = vr_cull_scene_reach(), far_ = vr_cull_far_reach();
     if (!r_given && far_ > 0 && ow == 1) fade_w = 0.4f * far_, fade_r = far_ - fade_w;  // (the shape the fitted fade has with Surroundings off)
     else if (!r_given) fade_r = fmaxf(fade_r, (far_ > 0 ? 30.0f : reach) - cfg.width);  // (indoors: what the box gave there)
@@ -1077,6 +1095,11 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
         float lo[3], hi[3];
         bool room, zone;
         if (!stereo_table(fade_c, &room, &zone, lo, hi)) return false;
+        // (indoors, where nothing is culled to it: the circle it has, grown or shrunk as much as the overworld's)
+        if (dist > 0 && ow != 1) {
+            float out = vr_cull_surroundings_reach(), k = fminf(dist, vr_cull_fade_max()) / (out > 0 ? out : VR_FADE_NORMAL);
+            fade_r *= k, fade_w *= k;
+        }
         // (a room or a side view, not the overworld, whose camera zones are areas of 240 x 198: all of it stays clear;
         // the fade only softens what lies past it)
         if (room && zone && ow == 0 && hi[0] - lo[0] < 80 && hi[2] - lo[2] < 80)
@@ -1085,14 +1108,18 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
                 fade_r = fmaxf(fade_r, sqrtf(dx * dx + dz * dz) + cfg.room_margin);
             }
         float anchor[2] = {fade_c[0], fade_c[2]};
-        if (ow == 1 && cfg.fit && !(reach > 0) && vr_cull_drawn(drawn)) fitted = fade_fit(eye, drawn, fade_c, &fade_r, &fade_w, &cut);
+        bool own = dist > 0 && ow == 1;
+        if (own) fade_w = 0.4f * black, fade_r = black - fade_w;
+        // (the fit inside the drawn floor; a set distance has the floor drawn for it, unless the culling can't follow)
+        if (ow == 1 && cfg.fit && (own ? !follows : !(reach > 0)) && vr_cull_drawn(drawn))
+            fitted = fade_fit(eye, drawn, own ? black : fminf(cfg.radius + cfg.width, cfg.black), fade_c, &fade_r, &fade_w, &cut);
         if (eye == 0) {  // (only a round fade can be culled to: LARECOMP_VR_EDGE_ROUND)
             g_disc.ok = ow == 1 && cfg.round, g_disc.t = plat_now_ns() / 1e9;
             g_disc.off[0] = fade_c[0] - anchor[0], g_disc.off[1] = fade_c[2] - anchor[1], g_disc.black = fade_r + fade_w;
             // (the table's culling) the farthest from the table's centre the fade can be lit: the settings', not this fit's,
             // which is fitted inside the floor that culling draws (it would follow its own cut down)
             float lit = cfg.fit ? fmaxf(fminf(cfg.radius + cfg.width, cfg.black), FADE_MIN_BLACK) : cfg.radius + cfg.width;
-            vr_cull_note_fade(!g_disc.ok ? 0.0f : far_ > 0 ? fade_r + fade_w : !(reach > 0) ? lit + hypotf(g_disc.off[0], g_disc.off[1]) : 0.0f);
+            vr_cull_note_fade(!g_disc.ok ? 0.0f : own || far_ > 0 ? fade_r + fade_w : !(reach > 0) ? lit + hypotf(g_disc.off[0], g_disc.off[1]) : 0.0f);
         }
     }
     EdgeEye ein = {.eye = eye};

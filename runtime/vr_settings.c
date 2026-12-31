@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "nvn/vr_cull.h"
 #include "rt.h"
 #include "settings.h"
 
@@ -56,6 +57,9 @@ extern void xr_rig_recentre(void) WEAK;                   // put the table in fr
 extern void xr_rig_set_turn_mode(int snap) WEAK;          // VRS_TURN_SNAP: 1, VRS_TURN_SMOOTH: 0 (xr_rig_settings.c)
 extern void edge_set_mode(int mode) WEAK;                 // VRS_EDGE_*: edge.c (the mode, read per eye)
 extern void vr_scene_set_mode(int mode) WEAK;             // VRS_SCENE_*: nvn/vr_cull.c (the culling box and ring draws, read per frame)
+extern void edge_set_fade_distance(int pct) WEAK;         // Table Edge Fade's distance: edge.c (read per eye)
+extern float vr_cull_surroundings_reach(void) WEAK;       // nvn/vr_cull.c: the Surroundings' reach and the fade's limit,
+extern float vr_cull_fade_max(void) WEAK;                 // units (a flat build keeps Surroundings off and Full's 34)
 extern void fov_set_level(int level) WEAK;                // VRS_FOV_*: foveation.c
 extern void diet_set_dynres(int on) WEAK;                 // the dynamic eye resolution (output_scale.c)
 extern void xr_input_set_layout(int comfort) WEAK;        // xr_input.c S.comfort (VRS_LAYOUT_COMFORT: 1)
@@ -95,6 +99,7 @@ bool vr_settings_parse(const char *key, const char *val) {
     else if (!strcmp(key, "edge_style")) VR.edge = pick(k_edge, VRS_N_EDGE, val, VRS_EDGE_OFF);
     else if (!strcmp(key, "edge_mode") || !strcmp(key, "edge") || !strcmp(key, "culling"))
         ;  // old keys (haze / sky edge choices, the Culling row): read and dropped, so what was saved with them does not carry over
+    else if (!strcmp(key, "fade_distance")) VR.fade_distance = atoi(val) > 0 ? clampi(atoi(val), VRS_FADE_MIN, 400) : 0;
     else if (!strcmp(key, "surroundings")) VR.scene = pick(k_scene, VRS_N_SCENE, val, VRS_SCENE_OFF);
     else if (!strcmp(key, "foveation")) VR.foveation = pick(k_fov, VRS_N_FOV, val, VRS_FOV_HIGH);
     else if (!strcmp(key, "dynamic_resolution")) VR.dynres = atoi(val) != 0;
@@ -118,6 +123,7 @@ void vr_settings_save(FILE *f) {
     fprintf(f, "vr_layout = %s\nvr_turn = %s\n", k_layout[VR.layout], k_turn[VR.turn]);
     fprintf(f, "vr_follow = %s\n", k_follow[VR.follow]);
     fprintf(f, "vr_edge_style = %s\n", k_edge[VR.edge]);
+    fprintf(f, "vr_fade_distance = %d\n", VR.fade_distance);
     fprintf(f, "vr_surroundings = %s\n", k_scene[VR.scene]);
     fprintf(f, "vr_foveation = %s\n", k_fov[VR.foveation]);
     fprintf(f, "vr_dynamic_resolution = %d\n", VR.dynres);
@@ -137,7 +143,7 @@ static const char *const k_env[VRO_COUNT] = {
     // (height, size and tilt: the rig's, vr_rig.ini; LARECOMP_VR_TABLE / _PITCH / _SCALE are its base and the player's values
     // come on top, so the environment does not grey these rows)
     [VRO_HEIGHT] = "", [VRO_DIST] = "", [VRO_SIZE] = "", [VRO_TILT] = "",
-    [VRO_RECENTRE] = "", [VRO_EDGE] = "LARECOMP_VR_EDGE", [VRO_SCENE] = "LARECOMP_VR_SCENE", [VRO_FOVEATION] = "LARECOMP_VR_FOVEATION",
+    [VRO_RECENTRE] = "", [VRO_EDGE] = "LARECOMP_VR_EDGE", [VRO_FADE] = "LARECOMP_VR_EDGE_BLACK", [VRO_SCENE] = "LARECOMP_VR_SCENE", [VRO_FOVEATION] = "LARECOMP_VR_FOVEATION",
     [VRO_DYNRES] = "LARECOMP_VR_DYNRES", [VRO_HUD_DIST] = "LARECOMP_XR_QUAD",
     [VRO_HUD_WIDTH] = "LARECOMP_XR_QUAD", [VRO_POINTER_HAND] = "LARECOMP_VR_POINTER_HAND", [VRO_AA] = "LARECOMP_VR_AA",
     [VRO_UPSCALE] = "LARECOMP_VR_UPSCALE", [VRO_REPROJ] = "LARECOMP_XR_REPROJ", [VRO_INBETWEEN] = "LARECOMP_XR_INBETWEEN",
@@ -207,6 +213,17 @@ void vr_settings_sync_rig(void) {
     VR.tilt_deg = clampi((int)lroundf(u.tilt), (int)XR_RIG_TILT_MIN, (int)XR_RIG_TILT_MAX);
 }
 
+// (whole steps, never past what can be drawn)
+int vr_fade_max_pct(void) {
+    float m = vr_cull_fade_max ? vr_cull_fade_max() : 34.0f;
+    return (int)(m / VR_FADE_NORMAL * 100.0f / VRS_FADE_STEP + 0.01f) * VRS_FADE_STEP;
+}
+int vr_fade_default_pct(void) {
+    float r = vr_cull_surroundings_reach ? vr_cull_surroundings_reach() : 0.0f;
+    if (!(r > 0)) return 100;
+    return clampi((int)lroundf(r / VR_FADE_NORMAL * 100.0f / VRS_FADE_STEP) * VRS_FADE_STEP, VRS_FADE_MIN, vr_fade_max_pct());
+}
+
 bool vr_opt_live(VrOpt o) {
     switch (o) {
     case VRO_REFRESH: {
@@ -226,6 +243,7 @@ bool vr_opt_live(VrOpt o) {
     case VRO_TILT: return xr_rig_set_tilt_deg != NULL;
     case VRO_RECENTRE: return xr_rig_recentre != NULL;
     case VRO_EDGE: return edge_set_mode != NULL;
+    case VRO_FADE: return edge_set_fade_distance != NULL;
     case VRO_SCENE: return vr_scene_set_mode != NULL;
     case VRO_FOVEATION: return fov_set_level != NULL;
     case VRO_DYNRES: return diet_set_dynres != NULL;
@@ -251,6 +269,7 @@ void vr_settings_changed(VrOpt o) {
     case VRO_SIZE: if (xr_rig_set_size_pct) xr_rig_set_size_pct((float)VR.size_pct); break;
     case VRO_TILT: if (xr_rig_set_tilt_deg) xr_rig_set_tilt_deg((float)VR.tilt_deg); break;
     case VRO_EDGE: if (edge_set_mode) edge_set_mode(VR.edge); break;
+    case VRO_FADE: if (edge_set_fade_distance) edge_set_fade_distance(VR.fade_distance); break;
     case VRO_SCENE: if (vr_scene_set_mode) vr_scene_set_mode(VR.scene); break;
     case VRO_FOVEATION: if (fov_set_level) fov_set_level(VR.foveation); break;
     case VRO_DYNRES: if (diet_set_dynres) diet_set_dynres(VR.dynres); break;
@@ -289,7 +308,7 @@ void vr_settings_test_tick(uint64_t frame) {
             continue;
         }
         static const struct { const char *k; VrOpt o; } map[] = {
-            {"edge_style", VRO_EDGE}, {"surroundings", VRO_SCENE}, {"foveation", VRO_FOVEATION}, {"dynamic_resolution", VRO_DYNRES}, {"follow", VRO_FOLLOW},
+            {"edge_style", VRO_EDGE}, {"fade_distance", VRO_FADE}, {"surroundings", VRO_SCENE}, {"foveation", VRO_FOVEATION}, {"dynamic_resolution", VRO_DYNRES}, {"follow", VRO_FOLLOW},
             {"layout", VRO_LAYOUT}, {"turn", VRO_TURN}, {"panel_distance", VRO_HUD_DIST}, {"panel_width", VRO_HUD_WIDTH},
             {"refresh", VRO_REFRESH}, {"fps", VRO_REFRESH}, {"antialias", VRO_AA}, {"upscaler", VRO_UPSCALE},
             {"reprojection", VRO_REPROJ}, {"inbetween_frames", VRO_INBETWEEN},

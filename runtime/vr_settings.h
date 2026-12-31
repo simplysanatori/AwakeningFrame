@@ -38,6 +38,7 @@ typedef struct {
     int tilt_deg;      // the table's tilt, degrees from the default view; the rig's, not saved here
     int turn;          // VRS_TURN_*
     int edge;          // VRS_EDGE_*
+    int fade_distance; // Table Edge Fade: percent of the normal distance; 0: not set, the fade as it is
     int scene;         // VRS_SCENE_*: the world drawn past the table
     int foveation;     // VRS_FOV_*
     bool dynres;       // dynamic resolution of the eye images (output_scale.c)
@@ -69,6 +70,9 @@ typedef struct {
 #define VRS_LATE 0
 #define VRS_RS_DEFAULT VRS_RS_OFF
 #endif
+// Fade Distance's range and step, percent (nvn/vr_cull.h VR_FADE_NORMAL is 100)
+#define VRS_FADE_MIN 50
+#define VRS_FADE_STEP 5
 #define VR_DEFAULTS {.refresh = VRS_REFRESH_120, .layout = VRS_LAYOUT_SWITCH, .turn = VRS_TURN_SMOOTH, .follow = VRS_FOLLOW_SMOOTH, \
                      .height_cm = 0, .dist_cm = 80, .size_pct = 100, .tilt_deg = 30, .edge = VRS_EDGE_OFF, .scene = VRS_SCENE_OFF, .foveation = VRS_FOV_HIGH, .dynres = true, \
                      .hud_dist = 2.0f, .hud_width = 2.2f, .reproj = VRS_RS_DEFAULT, .inbetween = VRS_INBETWEEN_DEFAULT, .aa = VRS_AA_DEFAULT}
@@ -78,7 +82,7 @@ extern "C" {
 #endif
 
 typedef enum {
-    VRO_REFRESH, VRO_LAYOUT, VRO_TURN, VRO_FOLLOW, VRO_HEIGHT, VRO_DIST, VRO_SIZE, VRO_TILT, VRO_RECENTRE, VRO_EDGE, VRO_SCENE, VRO_FOVEATION, VRO_DYNRES,
+    VRO_REFRESH, VRO_LAYOUT, VRO_TURN, VRO_FOLLOW, VRO_HEIGHT, VRO_DIST, VRO_SIZE, VRO_TILT, VRO_RECENTRE, VRO_EDGE, VRO_FADE, VRO_SCENE, VRO_FOVEATION, VRO_DYNRES,
     VRO_HUD_DIST, VRO_HUD_WIDTH, VRO_POINTER_HAND, VRO_AA, VRO_UPSCALE, VRO_REPROJ, VRO_INBETWEEN, VRO_BFI, VRO_COUNT
 } VrOpt;
 
@@ -105,11 +109,14 @@ bool vr_opt_live(VrOpt o);
 void vr_settings_changed(VrOpt o);
 // The tab's Height / Size / Tilt rows show the rig's live values (xr_rig_get_user, weak: a flat build keeps the defaults).
 void vr_settings_sync_rig(void);
+// Fade Distance's row: the farthest it goes now, and where the fade is while it isn't set (both follow Surroundings).
+int vr_fade_max_pct(void);
+int vr_fade_default_pct(void);
 // The Recentre Table button.
 void vr_settings_recentre(void);
 // (test hook, once per game frame: hle/warp.c) LARECOMP_VR_SET_AT=<frame>:<key>=<value>[,<frame>:<key>=<value>...]: at
 // that game frame, the change as the VR tab makes it (g_settings.vr, the ini saved, vr_settings_changed). Keys: the ini's
-// without vr_ (edge_style, surroundings, foveation, dynamic_resolution, follow, layout, turn, panel_distance, panel_width, refresh, fps,
+// without vr_ (edge_style, fade_distance, surroundings, foveation, dynamic_resolution, follow, layout, turn, panel_distance, panel_width, refresh, fps,
 // antialias, upscaler, reprojection, inbetween_frames, black_frame_insertion)
 // and edge, dynres, label (Buttons Match Labels, 0 / 1); values as in the ini. Frames in increasing order.
 void vr_settings_test_tick(uint64_t frame);

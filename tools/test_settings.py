@@ -118,6 +118,16 @@ with tempfile.TemporaryDirectory() as directory:
     count += 1
     # VR tab's Turning, Table Edge, Foveation and Dynamic Resolution: the defaults (smooth, off, high, on: foveation and
     # dynamic resolution are passed on always, for the code's own defaults are medium and off); a saved choice; the new
+    # Table Edge Fade's distance: percent, 0 / no key: not set; a value out of any range is held to 50..400
+    for lines, saved in [([], 'vr_fade_distance = 0'), (['vr_fade_distance = 140'], 'vr_fade_distance = 140'),
+                         (['vr_fade_distance = 5'], 'vr_fade_distance = 50'), (['vr_fade_distance = 9999'], 'vr_fade_distance = 400'),
+                         (['vr_fade_distance = -20'], 'vr_fade_distance = 0')]:
+        ini.write_text(''.join(x + '\n' for x in lines))
+        env = {k: v for k, v in os.environ.items() if k not in ('LARECOMP_XR_FPS', 'LARECOMP_XR_HZ')}
+        env['LARECOMP_SETTINGS'] = str(ini)
+        subprocess.run([str(exe), 'vr-refresh', '0', '-'], env=env, check=True, capture_output=True)
+        assert saved in ini.read_text().splitlines(), (lines, ini.read_text())
+        count += 1
     # edge key (vr_edge_style) only: the old vr_edge_mode / vr_edge values (haze, sky only) and vr_culling are dropped
     vr_env = ('LARECOMP_VR_EDGE', 'LARECOMP_VR_TURN', 'LARECOMP_VR_FOVEATION', 'LARECOMP_VR_DYNRES', 'LARECOMP_VR_CULL')
     for lines, edge, turn, evars, saved in [

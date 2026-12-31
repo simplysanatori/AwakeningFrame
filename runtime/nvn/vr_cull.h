@@ -45,6 +45,18 @@ int vr_scene_mode(void);
 // (scene) Low and Full by default: how far they draw from the table's centre (units), with the table's own culling camera;
 // 0: another mode, or the box about the table (LARECOMP_VR_SCENE_FAR=0)
 float vr_cull_far_reach(void);
+// Table Edge Fade's distance (the VR tab's Fade Distance; docs/af/EDGE.md "Fade"). VR_FADE_NORMAL: the units it calls
+// 100%, where the fade is black with Surroundings off (fitted inside the table's footprint).
+#define VR_FADE_NORMAL 21.8f
+// (edge.c, each pass) a set distance wants the fade black `want` units from the table's centre (0: none, the fade as it
+// was): the table's culling reaches that far where the footprint and the Surroundings don't. Returns how far the fade
+// may go (never past Full's reach, on Backdrop its box); *follows: false with a culling that can't follow it (camera,
+// stock, wide, a box from the environment).
+float vr_cull_fade_reach(float want, bool *follows);
+// the Surroundings' own reach (units), without what the fade asks for; 0: Off
+float vr_cull_surroundings_reach(void);
+// the farthest a fade distance can go now: Full's reach, on Backdrop its box
+float vr_cull_fade_max(void);
 void vr_scene_backdrop_wide(bool on);  // (scene.c) Backdrop's capture frames: culled and drawn as Full
 // the drawn box's smaller half-extent (units; the scene's or LARECOMP_VR_CULL_EXTENT's), 0 = off
 float vr_cull_scene_reach(void);

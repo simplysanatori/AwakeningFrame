@@ -88,6 +88,16 @@ everywhere: the overworld, interiors, dungeons, side views.
 - With the VR tab's Surroundings on Low Quality or Full (`SCENE.md`) the fade reaches as far as they draw, in the fitted
   fade's shape: clear to 60% of the reach, black at it (17 and 28 units, 20 and 34). The culling and the executor leave
   out what lies past it. Until 2026-12-23, and with `LARECOMP_VR_SCENE_FAR=0`, it was clear to 18 and black past 30.
+- **Fade Distance** (the VR tab's row under Table Edge, `vr_fade_distance`): percent of 21.8 units (`VR_FADE_NORMAL`,
+  vr_cull.h), the fade's black distance with Surroundings off. Not set (0, the default), everything above holds and the row
+  shows where the fade is (100%, with Surroundings 130% or the farthest). Set, the Surroundings no longer move the fade:
+  - outdoors a circle about the table's centre, no fit, black at the distance and clear to 60% of it;
+  - past 21.8 the table's culling camera reaches that far (`vr_cull_fade_reach`), as for Surroundings: what lies past the
+    footprint is ring draws. Up to Full's reach (on Backdrop, which draws past the table itself, its box). With
+    `LARECOMP_VR_CULL=camera` it can't follow: the circle is fitted as above, with the distance as its cap;
+  - nearer, the culling is cut to the circle as before;
+  - indoors the circle grows or shrinks by the same factor, still clear to the room's farthest corner.
+  `LARECOMP_VR_EDGE_BLACK` greys the row out and works as before.
 - **The world's own end is rounded off too.** The overworld is 240 x 192 units and nothing is drawn past it, so by its
   sides the ground stopped in a straight line inside the circle. Each side has a band (0.6 of the table centre's distance
   to it, 0.5 to 8 units) over which the factor falls to black, and the band and the circle are taken as one distance, so

@@ -55,6 +55,7 @@ carried render poses and the table moving only on new game frames are unchanged.
 | Tilt | 30, 0 to +50 degrees in steps of 5 | none (the rig's, `vr_rig.ini`) | none | live (`xr_rig_set_tilt_deg`) |
 | Recentre Table | button | none | none | live (`xr_rig_recentre`; greyed out in a flat build) |
 | Table Edge | Off, Fade, Passthrough (default Off) | `vr_edge_style = black \| fade \| passthrough` | `LARECOMP_VR_EDGE` (`black`, `fade`, `passthrough`; the variable still takes `fog` and `gradient`) | live (`edge_set_mode`, edge.c: the next eye is drawn in the new mode; each XR set carries its mode, so the projection layer's alpha flag and the blend mode follow the images; Passthrough needs the runtime's `ALPHA_BLEND`, else the void shows black) |
+| Fade Distance | 50 to 155% in steps of 5 (to 135% with Backdrop); greyed unless Table Edge is Fade | `vr_fade_distance = <percent>`, `0`: not set | `LARECOMP_VR_EDGE_BLACK` (units; the ini never sets it) | live (`edge_set_fade_distance`, edge.c: the next eye; EDGE.md "Fade Distance") |
 | Anti-aliasing | Off, FXAA, SMAA (default Off; SMAA in the PC VR packages) | `vr_antialias = off \| fxaa \| smaa` | `LARECOMP_VR_AA` | live (`vk_vr_eye_post_set`, exec.c: the next eye; STEREO.md "Anti-aliasing of the eyes") |
 | Upscaler | Bilinear, AMD FSR 1 (default Bilinear) | `vr_upscaler = off \| fsr` | `LARECOMP_VR_UPSCALE` (`fsr`) | live (`vk_vr_eye_post_set`); FSR 1 runs only while dynamic resolution renders the eyes below the XR image's size |
 | Reprojection | Off, Rotation, Full, Full + Follow (default Off; Full on the Steam Frame) | `vr_reprojection = off \| rot \| pos \| follow`; on the Steam Frame `vr_head_correction`, the same values | `LARECOMP_XR_REPROJ` (`rot`, `pos`, `follow`; also the test `fresh`) | live (`xr_set_reproj_mode`, xr_loop.c: the next set; STEREO.md "Re-shown refreshes"); off while Black Frame Insertion is armed, and the row says so. On the Steam Frame the row switches the head correction (STEREO.md "Head correction"): Off shows each picture as it is |
@@ -117,6 +118,7 @@ Moonlight and Apollo: Title Case, no filler.
 | `LARECOMP_VR_PITCH` | Tilt | 0 to +50 degrees (default 30) | How far the table leans toward you. |
 | right stick click with left grip held (now the view reset's alias) | Recentre Table | (button) | Puts the table in front of you again. |
 | `LARECOMP_VR_EDGE=black` / `fade` / `passthrough` | Table Edge | Off, Fade, Passthrough | What fills the space past the world. Fade softens the world into darkness around Link, Passthrough shows your room. |
+| `LARECOMP_VR_EDGE_BLACK` | Fade Distance (100% with Surroundings off) | 50% to 155% | How far out the world fades to black. |
 | `LARECOMP_VR_FOVEATION=off` / `low` / `medium` / `high` | Foveation (default High) | Off, Low, Medium, High | Follows your eyes and draws what you aren't looking at in less detail. Higher levels save more GPU time. Without eye tracking it draws everything in full detail. |
 | `LARECOMP_VR_DYNRES` | Dynamic Resolution (default On) | Off, On | Lowers the resolution when the GPU can't keep up and raises it again when it can. |
 | `LARECOMP_XR_BFI` (new) | Black Frame Insertion (default Off) | Off, On | Shows each game frame for one refresh and black for the next, so moving your head doesn't double the picture. The picture is darker. |
@@ -137,7 +139,7 @@ out and skipped.
 ## Testing without a headset
 
 `LARECOMP_VR_SET_AT=<frame>:<key>=<value>[,...]` makes a change at a game frame the way the tab does (the ini saved, the
-hook called; `vr_settings_test_tick`, called from hle/warp.c): keys `edge`, `foveation`, `dynres`, `follow`, `layout`,
+hook called; `vr_settings_test_tick`, called from hle/warp.c): keys `edge`, `fade_distance`, `foveation`, `dynres`, `follow`, `layout`,
 `turn`, `panel_distance`, `panel_width`, `refresh`, `fps`, `antialias`, `upscaler`, `reprojection`, `black_frame_insertion`, `label`,
 values as in the ini (`edge=fade`, `dynres=0`, `black_frame_insertion=1`).
 
