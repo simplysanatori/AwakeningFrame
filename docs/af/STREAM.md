@@ -300,6 +300,9 @@ game's 7 x 7 and Full's 34 units.
 - **The frame's time** (`fit_reach`) limits Low, Full and a set Fade Distance alike. Under 84% of a game frame, by the GPU's
   or 1.4 times the CPU's average, the reach goes out; over 90% it comes in, down to 24 units. A step out that had to be
   taken back within 10 s doubles the wait for the next, up to a minute. `LARECOMP_STREAM_FIT=0`: not limited.
+- **In-between frames come first** (PC VR, `inbetween_load`): their share of the render thread's time counts like the frame's
+  own, so the world comes in before they step aside, and also while the game falls behind its rate with them on. They only take back what lies past 34 units with Full and 28 with Low
+  Quality; where they don't fit at that for ten seconds, they no longer count until they are made again.
 - **The extra rooms stay asleep.** The game is told "in view" only for the rooms a reach of 34 units would show
   (`vr_cull_room_awake`), so the same rooms are awake and set up anew as before. The game loads a room as a whole, so the
   extra rooms' `.leb` files are read too.

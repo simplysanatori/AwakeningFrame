@@ -46,7 +46,6 @@ static _Atomic float g_aspect_orig = 0;
 // (scene) how far Low and Full draw from the table's centre: what is always in memory there. The 7 x 7 rooms round Link's
 // leave 36 units north and south of him at the least (3 rooms of 12) and 45 east and west; the centre glides after him,
 // up to 2 units behind. Low stops short of that: the woods hold twice the objects of the open rooms in the same ring
-#define SCENE_REACH_LOW 28.0f
 #define SCENE_REACH_FULL SCENE_REACH_STOCK
 #define SCENE_REACH_AWAKE SCENE_REACH_STOCK  // (vr_cull_room_awake)
 static void scene_apply(int m);

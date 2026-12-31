@@ -90,6 +90,7 @@ void inbetween_after_submit(void);
 void inbetween_set(int on);
 double inbetween_dynres_ms(double ms);
 bool inbetween_width_in(VrWidthIn *in);
+double inbetween_load(bool *made);
 
 #ifndef LARECOMP_HAVE_XR
 bool inbetween_logging(void) { return false; }
@@ -99,6 +100,7 @@ void inbetween_after_submit(void) {}
 void inbetween_set(int on) { (void)on; }
 double inbetween_dynres_ms(double ms) { return ms; }
 bool inbetween_width_in(VrWidthIn *in) { (void)in; return false; }
+double inbetween_load(bool *made) { return *made = false, 0; }
 #else
 void stereo_replay_views(const XrEyeView ev[2], uint64_t id);
 void stereo_replay_views_off(void);
@@ -208,6 +210,7 @@ static struct { uint64_t sets, made, gone, no_times, no_log, no_storage, freed, 
 #define AREAS 64
 static uint64_t g_no_fit[AREAS];  // the areas they stepped aside in (this session)
 static int g_no_fit_n;
+static _Atomic int g_load;  // (inbetween_load) in thousandths; below 0: wanted, not made
 bool inbetween_logging(void) { return S.ib.made; }
 
 // The area: the level and the zone box the camera keeps to (a dungeon's room, an overworld screen's area)
@@ -312,7 +315,7 @@ static bool changed(double now, uint64_t fell, bool held30) {
     S.skip = VR_IB_SKIP, S.fresh_s = 0, S.fresh_n = 0;
     vr_ib_changed(&S.ib, now);
     const VrIbCost known = S.cost, *c = &known;
-    if (player) g_no_fit_n = 0, S.waited_area = 0, S.cost.gpu = 0;
+    if (player) g_no_fit_n = 0, S.waited_area = 0, S.cost.gpu = 0, atomic_store(&g_load, 0);
     double nib = vr_ib_count(S.refr, S.mode);
     if (S.ib.made && atomic_load(&g_want) <= 0)
         note_change(false, "turned off", c->gpu, nib * c->ib_gpu, c->cpu, c->ib_cpu, S.refr * S.per, S.refr);
@@ -445,6 +448,9 @@ static void rule(void) {
         LOG("[inbetween] decided afresh after %.2f s, %d frames: %s; GPU %.0f%%, render thread %.0f%% of their time for %.3g refreshes\n",
             S.fresh_s, S.fresh_n, S.ib.made ? "made" : want ? "aside" : "off", 100 * gpu_share, 100 * cpu_share, refr);
     S.cost = cost;
+    // (the GPU's share only where dynamic resolution can't bring them in: until then it stands at what that aims for)
+    double load = fmax(cpu_share, gpu_share > (S.ib.made ? 0.97 : back - 0.02) ? gpu_share : 0);
+    atomic_store(&g_load, !want || cfg.force ? 0 : S.ib.made ? (int)(1000 * load) + 1 : -(int)(1000 * load * 0.9 / 0.85) - 1);
     if (hold30_here()) {
         double share[2], r[2] = {xr_refreshes_unheld(), xr_display_hz() / 30};
         for (int i = 0; i < 2; i++) {
@@ -489,6 +495,14 @@ static void rule(void) {
         fell_log = fell_now;
     }
     window_begin(t, fell_now);
+}
+
+// (hle/stream.c, the game thread: how far the world is drawn) the share of their time the render thread or the GPU had to work in
+// the last half second with the in-betweens: over 0.9 they are about to step aside, or, not made, can't come back. 0: not wanted
+double inbetween_load(bool *made) {
+    int l = atomic_load(&g_load);
+    *made = l > 0;
+    return fabs(l / 1000.0);
 }
 
 // (device.c, VR dynamic resolution) the game frame's GPU budget: while in-betweens are made each image of the frame

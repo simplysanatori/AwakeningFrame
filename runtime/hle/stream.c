@@ -308,6 +308,7 @@ static float rooms_loaded(void) {
 #define FIT_LIGHT 0.65
 #define FIT_WAIT_NS 4000000000ull
 #define FIT_SOON_NS 10000000000ull
+#define FIT_ASIDE 20
 static float fit_reach(float now_at, float most) {  // (most: as far as anything asks for)
     extern double gpu_clock_scale(void);
     static int on = -1;
@@ -315,21 +316,40 @@ static float fit_reach(float now_at, float most) {  // (most: as far as anything
     static uint64_t at, wait, out_at, pause = FIT_WAIT_NS;
     if (on < 0) on = !getenv("LARECOMP_STREAM_FIT") || atoi(getenv("LARECOMP_STREAM_FIT")) != 0;
     if (!on) return most;
-    uint64_t now = plat_now_ns();
-    if (!g_pass.ran || now - at < 500000000ull) return r;
-    at = now;
+    static int frames, late;
+    frames++;
+    uint64_t now = plat_now_ns(), took = now - at;
+    if (!g_pass.ran || took < 500000000ull) return r;
+    double each = took < 1000000000ull ? took / 1e6 / frames : 0;  // (a frame's length just now; a pause: not known)
+    at = now, frames = 0;
     double gpu = pace_gpu_frame_ms() * gpu_clock_scale(), cpu = pace_cpu_frame_ms(), ms = pace_frame_ms();
-    double load = fmax(gpu, cpu * FIT_CPU) / ms, units = fabs(load - 0.5 * (FIT_OUT + FIT_IN)) * ms / FIT_UNIT_MS;
+    // (PC VR) the in-between frames need their time too: without them the picture doubles as the head moves. They take back what is
+    // drawn past `keep`, as far as Full and Low went over the game's own rooms; where they don't fit at that either, after ten
+    // seconds it is drawn as far as the frame itself has time for
+    extern double inbetween_load(bool *made) __attribute__((weak));
+    static int aside;  // (half seconds)
+    bool made = false;
+    const float keep = vr_scene_mode() == VR_SCENE_FULL ? SCENE_REACH_STOCK : SCENE_REACH_LOW;
+    double ib = inbetween_load ? inbetween_load(&made) : 0;
+    if (made || !(ib > 0)) aside = 0;
+    else if (aside < FIT_ASIDE && r <= keep && ib > FIT_IN) aside++;
+    if (aside >= FIT_ASIDE) ib = 0;
+    // (made, but the game comes late: the render thread's waits aren't in its share)
+    late = made && each > 1.05 * ms ? late + 1 : 0;
+    if (late >= 2) ib = fmax(ib, 1);
+    if (ib > FIT_OUT) most = fminf(most, fmaxf(r, keep));
+    double own = fmax(gpu, cpu * FIT_CPU) / ms, load = r > keep ? fmax(own, ib) : own, units = fabs(load - 0.5 * (FIT_OUT + FIT_IN)) * ms / FIT_UNIT_MS;
     if (load < FIT_LIGHT) pause = FIT_WAIT_NS, wait = now < wait ? now : wait;
     if (load > FIT_IN) {
         if (out_at && now - out_at < FIT_SOON_NS && pause < 60000000000ull) pause *= 2;
         out_at = 0, wait = now + pause;
-        r = fminf(r, vr_cull_far_reach()) - (float)fmin(fmax(units, 1), gpu < cpu * FIT_CPU ? 2 : 6);  // (the CPU's follows the rooms, later)
+        float least = own > FIT_IN ? FIT_LEAST : keep;
+        r = fmaxf(fminf(r, vr_cull_far_reach()) - (float)fmin(fmax(units, 1), gpu < load * ms ? 2 : 6), least);  // (the CPU's follows the rooms, later)
     } else if (load < FIT_OUT && now > wait && !g_pass.waiting && now_at > r - 0.5f && r < most) {
         r += (float)fmin(units, 1.5), out_at = now;
     }
     r = fmaxf(fminf(r, most), FIT_LEAST);
-    if (fabsf(r - said) >= 3) LOG("[scene] the frame has time for %.0f units (GPU %.1f ms, CPU %.1f of %.1f)\n", said = r, gpu, cpu, ms);
+    if (fabsf(r - said) >= 3) LOG("[scene] the frame has time for %.0f units (GPU %.1f ms, CPU %.1f of %.1f, with in-betweens %.0f%%)\n", said = r, gpu, cpu, ms, 100 * ib);
     return r;
 }
 
