@@ -311,6 +311,10 @@ the head when shown` compares the pose each picture was moved to with where the 
 `LARECOMP_XR_LATE_WAIT=1` adds the time from submission to done. It makes the XR thread wait, so never in a run that
 measures pace.
 
+Measured under xrmock in the house (120 Hz, game 60, a steady 30 degrees a second or 0.4 m/s, from the pixels of consecutive
+refreshes): the double image is 0.263 degrees rms off without it and 0.011 with it for a turn, 0.255 and 0.006 for a sideways
+move. `LARECOMP_XR_LATE_SHOW=1` shows the depth instead of the picture (half of 1 / metres, as grey).
+
 ## Re-shown refreshes (`LARECOMP_XR_REPROJ`; `runtime/nvn/vulkan/reproj.c`, off by default)
 
 At 60 FPS on a 120 Hz display each set of eye images is shown on two refreshes (three at 90 Hz in the 30 FPS hold,
@@ -750,7 +754,7 @@ refreshes) and the phase moves.
 | `LARECOMP_GPU_CLOCK_LOG=<n>`, `LARECOMP_GPU_CLOCK_DIR=<dir>` | the `[gpuclk]` line every n game frames; a test's folder in place of `/sys/class/devfreq` |
 | `LARECOMP_XR_INFLIGHT=<n>` | cap the submissions on the GPU behind the newest (off; above) |
 | `LARECOMP_XR_LATE=0\|1\|force` | the head correction: off, on where the driver gives a queue of high priority (default on the Steam Frame), on with any queue (tests); above |
-| `LARECOMP_XR_LATE_ITER=<n>`, `_SHARP=0`, `_WAIT=1` | its depth reads (2); the plain bilinear read; the time from submission to done in the log (slows the XR thread) |
+| `LARECOMP_XR_LATE_ITER=<n>`, `_SHARP=0`, `_WAIT=1`, `_SHOW=1` | its depth reads (2); the plain bilinear read; the time from submission to done in the log (slows the XR thread); the depth instead of the picture |
 | `LARECOMP_XR_REPROJ=off\|fresh\|rot\|pos\|follow` | the refreshes that show a set again: as rendered (default), a fresh pose on the same images (a test), or drawn again for their own pose (above; the VR tab's Reprojection row) |
 | `LARECOMP_XR_REPROJ_SKIP=<px>`, `_ITER=<n>`, `_LOG=1` | no images below that much motion (0.25 px); the depth search's reads (3, at most 8); the `[reproj]` line (above) |
 | `LARECOMP_XR_REPROJ_MV=1`, `_RECT=1` | the redraw: both eyes in one multiview pass; only the eye's rendered size drawn, the layer naming that part (both off; above) |

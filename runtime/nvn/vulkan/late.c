@@ -145,10 +145,17 @@ void late_eyes(VkCommandBuffer cb, bool fresh) {
     float V[2][16], P[2][16], anchor[3], lo[3], hi[3], s = stereo_eye_scale(0);
     bool room, zone;
     XrEyeTarget t[2];
-    if (fresh && !(noted[0].have && noted[1].have && s > 0 && stereo_table(anchor, &room, &zone, lo, hi) && stereo_eye_matrices(0, V[0], P[0]) &&
-                   stereo_eye_matrices(1, V[1], P[1]))) {
-        xr_late_no_depth();
-        return;
+    if (fresh) {
+        bool noted_ok = noted[0].have && noted[1].have, table = stereo_table(anchor, &room, &zone, lo, hi);
+        bool mat = stereo_eye_matrices(0, V[0], P[0]) && stereo_eye_matrices(1, V[1], P[1]);
+        if (!noted_ok || !(s > 0) || !table || !mat) {
+            static int said = -1;
+            int why = noted_ok | (s > 0) << 1 | table << 2 | mat << 3;
+            if (why != said) LOG("[late] pictures without a depth: moved by the head's turn alone (depth %d, scale %g, table %d, matrices %d)\n", noted_ok, s, table, mat);
+            said = why;
+            xr_late_no_depth();
+            return;
+        }
     }
     if (!xr_late_depth(fresh, t)) return;
     if (!init(t[0].format)) { xr_late_no_depth(); return; }

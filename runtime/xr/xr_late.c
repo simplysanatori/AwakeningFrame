@@ -20,6 +20,7 @@
 //   LARECOMP_XR_LATE_ITER       depth reads of the search (2)
 //   LARECOMP_XR_LATE_SHARP=0    plain bilinear reads of the picture instead of the sharper ones (Catmull-Rom)
 //   LARECOMP_XR_LATE_WAIT=1     a test: each one waited for right away, and how long it took logged
+//   LARECOMP_XR_LATE_SHOW=1     a test: the depth (half of 1 / metres, as grey) instead of the picture
 #include "xr_late.h"
 
 #include <math.h>
@@ -82,7 +83,7 @@ static struct {
     struct { VkCommandBuffer cb; VkFence f; bool busy, timed; uint64_t at; } slot[SLOTS];
     uint32_t next;
     int iter;
-    bool sharp, wait;
+    bool sharp, wait, show;
     uint64_t hud_serial, eye_serial;  // the sets whose HUD / pictures were taken over (XrSet.serial)
     bool have;
     XrView at[2];
@@ -91,7 +92,7 @@ static struct {
 
 // (the XR thread's, xr_late_log)
 static struct {
-    uint64_t drawn, huds, gpu_n, slow, stuck, fail, still, wait_n;
+    uint64_t drawn, huds, gpu_n, slow, stuck, fail, still, flat, wait_n;
     double gpu, gpu_max, cpu, cpu_max, deg, deg_max, mm, mm_max, wait, wait_max;
 } st;
 
@@ -327,6 +328,7 @@ static const char *fs_src =
     "    vec4 v = vec4(ray_at(ps, u.ts), textureLod(dep, vec3(ps, layer), 0.0).r);\n"
     "    ps += p - pos_of(vec3(dot(u.r[0], v), dot(u.r[1], v), dot(u.r[2], v)), u.tt);\n"
     "  }\n"
+    "  if (u.m.z < 0.0) { o = vec4(vec3(textureLod(dep, vec3(p, layer), 0.0).r * 0.5), 1.0); return; }\n"
     "  vec2 past = max(abs(ps - 0.5) - 0.5, vec2(0.0));\n"
     "  o = (fine ? sharp(ps, layer) : textureLod(src, vec3(ps, layer), 0.0)) * (1.0 - clamp(max(past.x, past.y) * 20.0, 0.0, 1.0));\n"
     "}\n";
@@ -421,6 +423,7 @@ bool xr_late_images(VkFormat fmt, uint32_t w, uint32_t h, uint32_t hud_w, uint32
     L.iter = e && atoi(e) > 0 ? atoi(e) > 8 ? 8 : atoi(e) : 2;
     e = getenv("LARECOMP_XR_LATE_SHARP");
     L.sharp = !e || atoi(e) != 0;
+    L.show = getenv("LARECOMP_XR_LATE_SHOW") && atoi(getenv("LARECOMP_XR_LATE_SHOW")) != 0;
     L.wait = getenv("LARECOMP_XR_LATE_WAIT") && atoi(getenv("LARECOMP_XR_LATE_WAIT")) != 0;
     for (int p = 0; p < LATE_PAIRS; p++) {
         if (!shared_make(&L.eye[p], "eyes'", fmt, EYE_USE, w, h, 2) || !shared_make(&L.hud[p], "HUD", fmt, HUD_USE, hud_w, hud_h, 1)) return false;
@@ -596,7 +599,7 @@ bool xr_late_draw(const XrSet *s, bool eyes, XrTime t, XrView at[2], XrSpace *sp
         for (int e = 0; e < 2; e++) {
             Push u;
             push_of(&s->views[e], &now[e], &u, &deg, &mm);
-            u.m[0] = (float)L.w, u.m[1] = (float)L.h, u.m[2] = s->depth && mode >= XR_REPROJ_POS ? (float)L.iter : 0, u.m[3] = (float)(e + (L.sharp ? 2 : 0));
+            u.m[0] = (float)L.w, u.m[1] = (float)L.h, u.m[2] = s->depth && mode >= XR_REPROJ_POS ? (float)L.iter : 0, u.m[2] = L.show ? -1 : u.m[2], u.m[3] = (float)(e + (L.sharp ? 2 : 0));
             VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = ne == 1 ? L.out[0].eye_view[ie[0]][e] : L.out[e].view[ie[e]],
                                             .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
             VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = sc, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
@@ -607,6 +610,7 @@ bool xr_late_draw(const XrSet *s, bool eyes, XrTime t, XrView at[2], XrSpace *sp
         }
         for (int i = 0; i < ne; i++) barrier(cb, L.out[i].img[ie[i]], L.out[i].layers, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
         L.at[0] = now[0], L.at[1] = now[1], L.space = s->space, L.have = true;
+        st.flat += !s->depth;
         st.drawn++, st.deg += deg, st.mm += mm, st.deg_max = fmax(st.deg_max, deg), st.mm_max = fmax(st.mm_max, mm);
     }
     if (L.slot[k].timed) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, L.qp, 2 * (uint32_t)k + 1);
@@ -638,9 +642,9 @@ void xr_late_log(void) {
     double n = st.drawn ? (double)st.drawn : 1;
     char w[96] = "";
     if (st.wait_n) snprintf(w, sizeof w, "; done %.2f ms after its submission, at most %.2f", st.wait / st.wait_n, st.wait_max);
-    LOG("[late] %llu refreshes with the picture moved to the head (%llu as it was): by %.2f degrees and %.1f mm on average, at most %.2f and %.1f; GPU %.2f ms, at most %.2f; "
+    LOG("[late] %llu refreshes with the picture moved to the head (%llu as it was, %llu without a depth): by %.2f degrees and %.1f mm on average, at most %.2f and %.1f; GPU %.2f ms, at most %.2f; "
         "the XR thread %.2f ms, at most %.2f; %llu still being drawn a refresh later, %llu waited for in vain, %llu failed; %llu HUDs%s\n",
-        (unsigned long long)st.drawn, (unsigned long long)st.still, st.deg / n, st.mm / n, st.deg_max, st.mm_max, st.gpu_n ? st.gpu / st.gpu_n : -1.0, st.gpu_max,
+        (unsigned long long)st.drawn, (unsigned long long)st.still, (unsigned long long)st.flat, st.deg / n, st.mm / n, st.deg_max, st.mm_max, st.gpu_n ? st.gpu / st.gpu_n : -1.0, st.gpu_max,
         st.cpu / n, st.cpu_max, (unsigned long long)st.slow, (unsigned long long)st.stuck, (unsigned long long)st.fail, (unsigned long long)st.huds, w);
     memset(&st, 0, sizeof st);
 }
