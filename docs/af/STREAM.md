@@ -10,13 +10,33 @@ on the overworld, how to measure it and which levers exist. Addresses are for v1
   `level/Field/Field_XXX.leb` (actors, collision). There are 256 of each, 252 MB of map files in all.
 - World coordinates: a room is 15 x 12 units (x = column index x 15, z = row index x 12; x grows east, z grows south).
   The whole overworld is 240 x 192. Mabe Village's Field_11C covers x 30-45, z 120-132 (Link spawns at 38.25, 128.25).
-- **The game keeps a 7 x 7 block of rooms around Link's room resident.** On a level load it reads the 49 `.leb` files and
+- **The game keeps a block of up to 7 x 7 rooms around Link resident** ("What picks the rooms"). On a level load it reads the 49 `.leb` files and
   then the 49 `.bfres` files, nearest first. At the map's edges the block slides so it stays 7 wide (column C gives A-G).
   When Link crosses into a new row or column, the 7 rooms of the new strip load within a few frames, also nearest
   first, on a loader thread: guest `f_7000fbdcd0` -> `f_7000fbddd0` -> `f_7000fcbf60` -> sdk fs (`LARECOMP_STREAM_BT`).
-  Measured with `LARECOMP_LOG_FILES=1` and `LARECOMP_PLACE` teleports. So about +-45 x and +-36 z around Link is always
-  in memory: 3 rooms on each side of Link's room.
-- The place that picks the block (Link's room -> 7 x 7) has not been found yet. Leads are below.
+  Measured with `LARECOMP_LOG_FILES=1` and `LARECOMP_PLACE` teleports. Standing where the level was loaded, +-45 x and
+  +-36 z about the camera's floor point is in memory; after a walk only +-37.5 x +-30 is certain.
+
+## What picks the rooms
+
+`f_700085c280(manager, frustum, centre, Link, live)` goes over the level's rooms once a frame (from `f_70008529b0`, at
+`0x7000852d10`, `live` 1) and once in a level load (from `f_7000855040`, at `0x70008558c8`, `live` 0). It clears two bytes
+of every room's info, `+0xc0` "wanted" and `+0xc1` "in view", and sets them again:
+
+- **Two boxes about the camera's floor point**, pushed back inside the level at its edges. A room the first touches is
+  made if it isn't there, and wanted; a room the second touches stays wanted. Their sizes are a table in the read-only
+  data at **`0x7001701e40`**: a row of four floats (made x, z; kept x, z) per kind of level, the kind being the byte at
+  `+0x2b0` of the level's data. The overworld's is row 3: **75, 60, 90, 72**, so 6 x 6 rooms at the least and 7 x 7 at
+  the most. In a level load the second pair counts for both.
+- **"In view"**: the rooms the visibility pass's culling frustum touches. Such a room is awake (its actor group's `+0x140`),
+  and so is one near the camera or Link. On the overworld a room is also set up anew when it comes back into view
+  (`f_70008e5e60`).
+- Rooms no longer wanted go one per call, from the end of the list (`f_7000854cd0`): at once while there are more than 55,
+  else after their actors, a few at a time. A room that is still loading never goes.
+
+The three passes call the game's own std::function objects (`0x7000861350` makes a room, `0x7000860eb0` keeps it,
+`0x7000860860` marks it in view), whose tables are data, so the runtime can put its own function in a slot
+(`hook_slot`, `runtime/hle/stream.c`) and nothing in the game code changes.
 
 ## What makes the voids
 
@@ -28,7 +48,7 @@ There are three limits, from the nearest to the farthest:
    models), and the engine main camera's (its `+0xe0`, built at `0x7001026830`), which culls everything else: trees,
    houses, characters, props, effects. In VR `runtime/nvn/vr_cull.c` decides what both take in (below). Geometry that is
    loaded but outside it is not drawn.
-2. **The streamer's 7 x 7 block**. Past +-3 rooms nothing is loaded. You only see this once the culling is widened.
+2. **The rooms that are loaded** ("What picks the rooms"). You only see this once the culling is widened.
 3. The camera far plane (100 outdoors, 45 indoors; floats 72-75 of the camera buffer). This matters only for long
    pull-backs.
 
@@ -133,7 +153,9 @@ edge. In VR the shadow sampler takes a white border now, so nothing past the map
 | `LARECOMP_VR_RING_LOWRES=0\|1` | whether ring draws go into the eyes' smaller colour passes (the 704 x 396 one) too | 1 with the box, 0 with the Surroundings' Low Quality and Full |
 | `LARECOMP_FREECAM_CULL=<aspect>:<fovy scale>` | flat free-camera probe: a fixed widened culling (docs/af/FREECAM.md) | stock |
 
-Both VR overrides change only what is drawn. Nothing extra is loaded and no game logic sees them.
+Neither VR override loads anything. The visibility pass's is not draw-only: the game takes the rooms that frustum touches as
+in view, and those are awake ("What picks the rooms"). At Mabe Village 25 rooms are awake with Full, 13 to 15 with the
+game's own frustum (`LARECOMP_VR_CULL=stock`, Surroundings off).
 
 ### Measured (xrmock, 90 Hz, 1680 x 1760 eyes, head static 45 degrees down; `tools/stream_vr.sh`)
 
@@ -262,31 +284,21 @@ The shared and pre-pass rows get none, and the pre-pass is back to 139 draws, 1.
 Safe teleport spots on the Field (no pit or water): (38.25, 128.25) room 11C, (69.75, 126.8) room 11E,
 (96.75, 108.75) room 10G.
 
-## Leads for a bigger load radius (not done)
+## More rooms for the Surroundings' Full (`runtime/hle/stream.c`)
 
-- Room loads on a crossing come from a main-thread task tree under `f_7000854cd0` (per frame) -> `f_7000fb4e70` ->
-  `f_70008e6650` -> `f_7000fa7d40` -> `f_7000fa8410` -> `f_7000fb5c10` -> `f_7000faba60` (called once per room of the new
-  strip; `LARECOMP_FNPROF_BT`). These are mostly std::function trampolines. The test that picks the 7 x 7 sits above or
-  beside them.
-- `f_70008f5300..f_70008f5700` turns an AABB into a 15 x 12 cell grid (x / 15, (z - 108) / 12 + 9; 101 columns x
-  4 bytes per row) and consults two 4-byte room records at object `+0x2e0` / `+0x2e4` (row, column, floor). That is a cell
-  query (collision / actors), and a candidate place for "is this cell live".
-- Memory search result: no variable holds Link's column, but **the block's origin column** clamp(col - 3, 0, 9)
-  (0 / 1 / 3 / 0 over teleports to columns 2 / 4 / 6 / 2) survived in 5 places: one heap object word and two words that
-  also appear 0x400000 higher (double-buffered). Heap addresses change from run to run (a second run with the same
-  inputs had zeros there), so the next step has to find the survivor and act on it in the same run: run the search, then
-  arm `LARECOMP_WATCH_ADDR`'s page watch on the survivor from the probe thread, and read the writer's code for the
-  -3 / clamp to 9 (the 7). Teleports: use `LARECOMP_PLACE_Y=10.6`, and end the title input by frame 1500.
-- With the writer found, a radius of 4-5 would mean 9 x 9 = 81 or 11 x 11 = 121 rooms: about 80-120 MB of files plus
-  GPU memory. Actors in those rooms would wake too, so the `.leb` half needs care (see Risks). Given the cost of
-  drawing the 7 x 7 already, a larger radius only pays off once the outer ring is cheap to draw.
+With Full on the overworld the runtime writes larger boxes into that table; every other mode, level and the flat game have
+the game's own. `LARECOMP_STREAM_ROOMS=0` is the switch back: the game's 7 x 7 and Full's 34 units.
 
-## Risks to game logic
+- The first box grows in four steps to +-54 units, each once every room asked for is loaded, and starts over after a
+  level load or when more than 14 rooms are waiting. A level load itself still takes the game's 49 rooms.
+- Outside a level load the game moves one loading room on per frame (the count at `0x7000852d4c`). Three more move on
+  with it while Full has its larger boxes (`LARECOMP_STREAM_MORE=<n>`).
+- Full's reach follows what is loaded about the table's centre: 34 units at the least, 48 at the most.
+- **The extra rooms are drawn and stay asleep.** The game is told "in view" only for the rooms a reach of 34 units would
+  show (`vr_cull_room_awake`), so the same rooms are awake and set up anew as before. The game loads a room as a whole, so
+  the extra rooms' `.leb` files are read too.
 
-- The culling overrides are draw-only. Game logic is unchanged. Actors already run in all 49 resident rooms whatever
-  is drawn.
-- A bigger load radius loads `.leb` files too (actors, collision). Enemies and scripts in the extra rooms would wake and
-  run their logic far from Link, and the per-level actor and heap limits (`runtime/hle/heaps.c`) may overflow. A safe
-  version would load the extra rooms' `.bfres` (models) only, which needs the place where the two halves are requested.
-- Loading the whole overworld (256 rooms, 252 MB of files, more once decoded on the GPU) is not realistic at the frame
-  costs above. The draw cost already shows that drawing 49 rooms per eye pair is over budget.
+`LARECOMP_STREAM_ROOMS=<made>[,<reach>]` sets the first box's half-size and Full's reach.
+`LARECOMP_STREAM_ROOMS_LOG=<n>[,1]` logs the rooms every n frames: how many, their loading states, which are awake, how far
+from the table's centre all is loaded. `LARECOMP_STREAM_WALK=<frame>:<x>:<z>[/<x>:<z>...]:<units per second>` carries Link
+along a line (with `LARECOMP_PLACE_Y`).

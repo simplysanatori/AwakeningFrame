@@ -33,6 +33,7 @@ static struct {
     bool given_ex, given_tmax, given_ring;
     bool far_;              // (scene) Low / Full widen the table's own culling camera (LARECOMP_VR_SCENE_FAR=0: the game camera's)
     float reach[2];         // (scene) and how far that reaches from the table's centre, units: Low, Full
+    bool given_reach;
 } C;
 static struct { bool have; float quad[4][2], floor_y, hlo, hhi, shrink[4]; } g_rect;  // the latest fit's floor quadrilateral (vr_cull_rect)
 static struct { bool have; float quad[4][2]; } g_drawn;  // where the fitted frustum meets the floor (vr_cull_drawn)
@@ -46,7 +47,8 @@ static _Atomic float g_aspect_orig = 0;
 // leave 36 units north and south of him at the least (3 rooms of 12) and 45 east and west; the centre glides after him,
 // up to 2 units behind. Low stops short of that: the woods hold twice the objects of the open rooms in the same ring
 #define SCENE_REACH_LOW 28.0f
-#define SCENE_REACH_FULL 34.0f
+#define SCENE_REACH_FULL SCENE_REACH_STOCK
+#define SCENE_REACH_AWAKE SCENE_REACH_STOCK  // (vr_cull_room_awake)
 static void scene_apply(int m);
 static void init(void) {
     const char *e;
@@ -96,6 +98,7 @@ static void init(void) {
         int n = sscanf(e, "%f,%f", &a, &b);
         if (n >= 1 && a >= 10 && a <= 60) C.reach[0] = C.reach[1] = a;
         if (n >= 2 && b >= 10 && b <= 60) C.reach[1] = b;
+        C.given_reach = true;
     }
     C.rooms = 2.0f;
     if ((e = getenv("LARECOMP_VR_SCENE_ROOMS")) && atof(e) > 0) C.rooms = fminf((float)atof(e), 3.0f);
@@ -182,6 +185,14 @@ float vr_cull_surroundings_reach(void) {
 void vr_scene_backdrop_wide(bool on) {
     if (!C.init) init();
     if (atomic_load(&g_scene) == VR_SCENE_BACKDROP) scene_params(on);
+}
+// (hle/stream.c, the game thread) Full's reach while more rooms than the game's own 7 x 7 stay loaded; 0: SCENE_REACH_FULL
+void vr_scene_set_far(float reach) {
+    if (!C.init) init();
+    float r = reach > 0 ? reach : SCENE_REACH_FULL;
+    if (C.given_reach || C.reach[1] == r) return;
+    C.reach[1] = r;
+    if (atomic_load(&g_scene) == VR_SCENE_FULL && atomic_load(&g_reach) > 0) atomic_store(&g_reach, r);
 }
 int vr_scene_mode(void) {
     if (!C.init) init();
@@ -366,8 +377,9 @@ static int prism_points(const float corner[4][3], const CamRef *const eyes[2], f
 #define TABLE_CAM_DEPTH 100.0f // and how far below the floor it still takes things in
 static _Atomic unsigned g_tc_seq;
 static _Atomic int g_tc_on;
-static _Atomic float g_tc[7];  // the floor point's distance along the camera's forward; the floor's height above it; the
-                               // rectangle's centre from it along the ground's right / forward; its half-extents; hhi
+static _Atomic float g_tc[11];  // the floor point's distance along the camera's forward; the floor's height above it; the
+                               // rectangle's centre from it along the ground's right / forward; its half-extents; hhi;
+                               // [7..10] the awake rectangle's centre and half-extents (vr_cull_room_awake)
 // (vr_cull_note_fade) how far the fade can show anything, and when that was said; LARECOMP_VR_CULL_FADE=0: not followed
 static _Atomic float g_fade_lit;
 static _Atomic uint64_t g_fade_ns;
@@ -389,6 +401,26 @@ static _Atomic unsigned g_tc_taken[3];  // (LARECOMP_LOG_CULL) frustums built fr
 // the visibility pass's camera as vr_cull_camera last saw it (position, back axis): what the main camera's frustum is told by
 static _Atomic unsigned g_gc_seq;
 static _Atomic float g_gc[6];
+// The part of a floor rectangle about the anchor (its corners, its half-extents cx, cz) that both eyes can see, along u and
+// v: lo, hi. least: what it never gets smaller than (lo u, hi u, lo v, hi v)
+static void rect_fit(const float cut[4][3], float cx, float cz, const float anchor[3], const float u[3], const float v[3],
+                     const CamRef *const eyes[2], const float least[4], float lo[2], float hi[2]) {
+    static float pts[PRISM_PTS][3];  // (the render thread only)
+    int n = prism_points(cut, eyes, pts);
+    lo[0] = -cx, lo[1] = -cz, hi[0] = cx, hi[1] = cz;
+    if (n) {  // (the eyes see none of the table: the whole footprint)
+        lo[0] = lo[1] = 1e30f, hi[0] = hi[1] = -1e30f;
+        for (int i = 0; i < n; i++) {
+            float dx = pts[i][0] - anchor[0], dz = pts[i][2] - anchor[2], a = dx * u[0] + dz * u[2], b = dx * v[0] + dz * v[2];
+            lo[0] = fminf(lo[0], a), hi[0] = fmaxf(hi[0], a), lo[1] = fminf(lo[1], b), hi[1] = fmaxf(hi[1], b);
+        }
+        // 5% and half a unit more, as the game camera's fit had 5%; never past the footprint
+        float gu = 0.05f * (hi[0] - lo[0]) + 0.5f, gv = 0.05f * (hi[1] - lo[1]) + 0.5f;
+        lo[0] = fmaxf(lo[0] - gu, -cx), hi[0] = fminf(hi[0] + gu, cx), lo[1] = fmaxf(lo[1] - gv, -cz), hi[1] = fminf(hi[1] + gv, cz);
+    }
+    lo[0] = fminf(lo[0], least[0]), hi[0] = fmaxf(hi[0], least[1]), lo[1] = fminf(lo[1], least[2]), hi[1] = fmaxf(hi[1], least[3]);
+}
+
 // u, v: the ground's right and forward (unit, y = 0); w0, d0, n0: the stock screen's widest half-width, far and near reach
 static void table_fit(const CamLatch *l, const float pivot[3], const float anchor[3], const float u[3], const float v[3],
                       float w0, float d0, float n0, const CamRef *const eyes[2]) {
@@ -425,35 +457,53 @@ static void table_fit(const CamLatch *l, const float pivot[3], const float ancho
         // neither eye sees, so the edge fade gets a floor that does not move with the head
         memcpy(g_drawn.quad, g_rect.quad, sizeof g_drawn.quad), g_drawn.have = true;
     }
-    static float pts[PRISM_PTS][3];  // (the render thread only)
-    int n = prism_points(cut, eyes, pts);
-    float lo[2] = {-cx, -cz}, hi[2] = {cx, cz};
-    if (n) {  // (the eyes see none of the table: the whole footprint)
-        lo[0] = lo[1] = 1e30f, hi[0] = hi[1] = -1e30f;
-        for (int i = 0; i < n; i++) {
-            float dx = pts[i][0] - anchor[0], dz = pts[i][2] - anchor[2], a = dx * u[0] + dz * u[2], b = dx * v[0] + dz * v[2];
-            lo[0] = fminf(lo[0], a), hi[0] = fmaxf(hi[0], a), lo[1] = fminf(lo[1], b), hi[1] = fmaxf(hi[1], b);
-        }
-        // 5% and half a unit more, as the game camera's fit had 5%; never past the footprint
-        float gu = 0.05f * (hi[0] - lo[0]) + 0.5f, gv = 0.05f * (hi[1] - lo[1]) + 0.5f;
-        lo[0] = fmaxf(lo[0] - gu, -cx), hi[0] = fminf(hi[0] + gu, cx), lo[1] = fmaxf(lo[1] - gv, -cz), hi[1] = fminf(hi[1] + gv, cz);
-    }
     float ax = anchor[0] - pivot[0], az = anchor[2] - pivot[2];  // (the anchor follows the floor point with a lag)
-    {   // Never less than the stock screen about the game camera's floor point, as the game camera's fit never was: this
-        // frustum also culls characters, effects and whatever the game tests against its view, and none of that may come
-        // and go with the head (a close look at a table corner left Link's own rectangle out)
-        float pu = -(ax * u[0] + az * u[2]), pv = -(ax * v[0] + az * v[2]);
-        lo[0] = fminf(lo[0], pu - w0), hi[0] = fmaxf(hi[0], pu + w0), lo[1] = fminf(lo[1], pv - n0), hi[1] = fmaxf(hi[1], pv + d0);
+    float lo[2], hi[2], alo[2], ahi[2];
+    // Never less than the stock screen about the game camera's floor point, as the game camera's fit never was: this
+    // frustum also culls characters, effects and whatever the game tests against its view, and none of that may come
+    // and go with the head (a close look at a table corner left Link's own rectangle out)
+    float pu = -(ax * u[0] + az * u[2]), pv = -(ax * v[0] + az * v[2]), least[4] = {pu - w0, pu + w0, pv - n0, pv + d0};
+    rect_fit(cut, cx, cz, anchor, u, v, eyes, least, lo, hi);
+    memcpy(alo, lo, sizeof alo), memcpy(ahi, hi, sizeof ahi);
+    if (cx > SCENE_REACH_AWAKE || cz > SCENE_REACH_AWAKE) {  // (vr_cull_room_awake) the same fit, no further than that
+        float acx = fminf(cx, SCENE_REACH_AWAKE), acz = fminf(cz, SCENE_REACH_AWAKE), acut[4][3];
+        for (int c = 0; c < 4; c++) {
+            float sx = c & 1 ? acx : -acx, sz = c & 2 ? acz : -acz;
+            acut[c][0] = anchor[0] + sx * u[0] + sz * v[0], acut[c][1] = anchor[1], acut[c][2] = anchor[2] + sx * u[2] + sz * v[2];
+        }
+        rect_fit(acut, acx, acz, anchor, u, v, eyes, least, alo, ahi);
     }
     float cu = 0.5f * (lo[0] + hi[0]), cv = 0.5f * (lo[1] + hi[1]), hu = 0.5f * (hi[0] - lo[0]), hv = 0.5f * (hi[1] - lo[1]);
+    float ou = ax * u[0] + az * u[2], ov = ax * v[0] + az * v[2];
     const CamRef *g = &l->ref;
-    float vals[7] = {(pivot[0] - g->eye[0]) * g->fwd[0] + (pivot[1] - g->eye[1]) * g->fwd[1] + (pivot[2] - g->eye[2]) * g->fwd[2],
-                     anchor[1] - pivot[1], ax * u[0] + az * u[2] + cu, ax * v[0] + az * v[2] + cv, hu, hv, C.hhi};
+    float vals[11] = {(pivot[0] - g->eye[0]) * g->fwd[0] + (pivot[1] - g->eye[1]) * g->fwd[1] + (pivot[2] - g->eye[2]) * g->fwd[2],
+                      anchor[1] - pivot[1], ou + cu, ov + cv, hu, hv, C.hhi,
+                      ou + 0.5f * (alo[0] + ahi[0]), ov + 0.5f * (alo[1] + ahi[1]), 0.5f * (ahi[0] - alo[0]), 0.5f * (ahi[1] - alo[1])};
     atomic_fetch_add(&g_tc_seq, 1);
-    for (int i = 0; i < 7; i++) atomic_store(&g_tc[i], vals[i]);
+    for (int i = 0; i < 11; i++) atomic_store(&g_tc[i], vals[i]);
     atomic_store(&g_tc_on, 1);
     atomic_fetch_add(&g_tc_seq, 1);
     g_table_log[0] = fx, g_table_log[1] = fz, g_table_log[6] = cx, g_table_log[7] = cz, g_table_log[2] = lo[0], g_table_log[3] = hi[0], g_table_log[4] = lo[1], g_table_log[5] = hi[1];
+}
+
+// Which rooms are awake. The game takes the frustum the visibility pass culls with for what the player sees, for more than
+// drawing: a room of the overworld that it touches is "in view", its actors run, and it is set up anew once it comes back
+// into view (hle/stream.c). So how far Full draws would also be how far enemies walk about. The rooms past
+// SCENE_REACH_AWAKE, as far as Full drew when the game kept 7 x 7 rooms, are drawn and stay asleep: a second camera over
+// the same place, its rectangle no larger than that, says which rooms count as in view.
+static struct { bool on; float u[3], v[3], at[3], tu, tv; } g_awake;  // (the game thread: the pass culls, then goes over the rooms)
+bool vr_cull_room_awake(const float lo[3], const float hi[3]) {  // a room's box, world units
+    if (!g_awake.on) return true;
+    for (int i = 0; i < 4; i++) {  // the box's corner furthest inside each of the four sides
+        const float *a = i < 2 ? g_awake.u : g_awake.v;
+        float s = i & 1 ? 1.0f : -1.0f, t = i < 2 ? g_awake.tu : g_awake.tv, d = t * (g_awake.at[1] - lo[1]);
+        for (int k = 0; k < 3; k += 2) {
+            float n = -s * a[k];
+            d += n * ((n > 0 ? hi[k] : lo[k]) - g_awake.at[k]);
+        }
+        if (d < 0) return false;
+    }
+    return true;
 }
 
 // (widescreen.c rt_cull_frustum) m: a camera matrix a culling frustum is about to be built from (the right, up and back
@@ -477,13 +527,14 @@ bool vr_cull_camera(float *m, float *p, bool main) {
                     (m[8] * c[3] + m[9] * c[4] + m[10] * c[5]) / (lb * lc) > 0.99f;
         if (!same) { atomic_fetch_add(&g_tc_taken[2], 1); return false; }
     }
-    float t[7];
+    if (!main) g_awake.on = false;  // (until the table's camera is taken below)
+    float t[11];
     for (int tries = 0;; tries++) {
         if (tries == 8) return false;
         unsigned s0 = atomic_load(&g_tc_seq);
         if (s0 & 1) continue;
         int on = atomic_load(&g_tc_on);
-        for (int i = 0; i < 7; i++) t[i] = atomic_load(&g_tc[i]);
+        for (int i = 0; i < 11; i++) t[i] = atomic_load(&g_tc[i]);
         if (atomic_load(&g_tc_seq) != s0) continue;
         if (!on) return false;
         break;
@@ -500,6 +551,12 @@ bool vr_cull_camera(float *m, float *p, bool main) {
     m[8] = 0, m[9] = 1, m[10] = 0;  // (back: it looks straight down)
     m[12] = pv[0] + t[2] * u[0] + t[3] * v[0], m[13] = pv[1] + t[1] + h, m[14] = pv[2] + t[2] * u[2] + t[3] * v[2];
     p[0] = 2.0f * atanf(tv), p[1] = tu / tv, p[2] = 1.0f, p[3] = h + TABLE_CAM_DEPTH;
+    if (!main) {
+        g_awake.on = true;
+        memcpy(g_awake.u, u, sizeof u), memcpy(g_awake.v, v, sizeof v);
+        g_awake.at[0] = pv[0] + t[7] * u[0] + t[8] * v[0], g_awake.at[1] = m[13], g_awake.at[2] = pv[2] + t[7] * u[2] + t[8] * v[2];
+        g_awake.tu = t[9] / (h - t[6]), g_awake.tv = t[10] / (h - t[6]);
+    }
     atomic_fetch_add(&g_tc_taken[main], 1);
     return true;
 }
