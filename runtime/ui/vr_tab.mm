@@ -16,6 +16,7 @@ extern "C" {
 bool xr_wanted(void) __attribute__((weak));  // (VR builds only)
 bool xr_input_touch(void) __attribute__((weak));  // (VR builds only: Touch controllers in use)
 bool edge_fade_on(void) __attribute__((weak));  // (VR builds only: Table Edge is Fade, the environment's too)
+bool xr_late_on(void) __attribute__((weak));  // (VR builds only: the head correction, the Steam Frame's Reprojection)
 int xr_bfi_state(void) __attribute__((weak));  // (VR builds only: Black Frame Insertion off, flashing, waiting for 120 Hz, waiting at 30 FPS)
 }
 
@@ -147,7 +148,12 @@ extern "C" void vr_tab_draw(float scale) {
     // xr_reproj_mode)
     int bfi = xr_bfi_state ? xr_bfi_state() : 0;
     char note[512];
-    snprintf(note, sizeof note, "%s%s",
+    const bool late = xr_late_on && xr_late_on();
+    if (late)
+        snprintf(note, sizeof note, "%s",
+                 "Moves the picture to where your head is on every refresh, so the world stays still when you move your head. "
+                 "Rotation follows your head's turn, Full also its position, Full + Follow also the table following Link.");
+    else snprintf(note, sizeof note, "%s%s",
              "Redraws the picture for where your head is on the refreshes between game frames, so the world stays still when "
              "you move your head. Full also follows your head's position, Full + Follow also the table following Link. Costs "
              "GPU time.",
@@ -156,8 +162,10 @@ extern "C" void vr_tab_draw(float scale) {
     if (opt_choice("Reprojection", &v.reproj, g_vr_rs_names, VRS_N_RS, VRS_RS_DEFAULT, desc(VRO_REPROJ, note)))
         changed(VRO_REPROJ);
     grey(VRO_INBETWEEN);
+    if (late && !vr_opt_overridden(VRO_INBETWEEN)) opt_disable_next();  // (every refresh has its picture already)
     if (opt_toggle("In-between Frames", &v.inbetween, VRS_INBETWEEN_DEFAULT,
-                   desc(VRO_INBETWEEN, "Draws the world again for where your head is on the refreshes between game frames, "
+                   desc(VRO_INBETWEEN, late ? "Not used here: Reprojection gives every refresh its own picture." :
+                                       "Draws the world again for where your head is on the refreshes between game frames, "
                                        "so it stays still and sharp when you move your head. Used only where the GPU has time "
                                        "for it; elsewhere Reprojection or Black Frame Insertion acts. Costs GPU "
                                        "time.")))
