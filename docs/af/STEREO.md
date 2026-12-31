@@ -603,7 +603,14 @@ in-betweens each, the most there can be with both eyes in one, are 16.
   offset in every pass that ends in it.
 - A runtime that makes no swapchain of two layers gets one an eye (`[xr] the runtime makes no swapchains of two layers`).
   `LARECOMP_XR_EYE_LAYERS=0` asks for that. Only the making of them is checked: if `xrEndFrame` refused the layers, the log
-  would be full of `xrEndFrame failed` and that switch is the way out. Not seen on the Frame yet.
+  would be full of `xrEndFrame failed` and that switch is the way out.
+- SteamVR on the Frame gives a colour swapchain of exactly two layers a depth image of its own while Valve's render pass layer
+  (`VK_LAYER_VALVE_rpo`, which Steam puts in `VK_INSTANCE_LAYERS`) is loaded: `Created rpo depth images for Vulkan swapchain N` in its
+  `xrclient_lasrecomp.txt`, three images of 24 bit depth each. A swapchain of one layer gets none. The game submits no depth, so
+  what is in there isn't the picture's, and SteamVR's compositor can move a picture by its depth. Whether it does was not seen
+  directly; in the headset sessions of 2026-12-23 and 25, which had those images, the world doubled with every head movement at a
+  picture of its own for every refresh. So the launcher takes the layer out (`AF_RPO=1` leaves it), and with the layer there all the
+  same the game makes one swapchain an eye (`LARECOMP_XR_EYE_LAYERS=1`: two layers even so).
 - The in-between images of the two pairs come first. The third pair is made only if it leaves them room for 90 Hz at 60 and
   at 30, within 16 or what the runtime refused at, and whole or not at all.
 - A refusal is not for good. The runtime is asked again after 10 s, then 20, 40, up to 160, and at once when there are fewer

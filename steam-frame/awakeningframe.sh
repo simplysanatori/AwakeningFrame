@@ -15,7 +15,8 @@
 # Variables: AF_REFRESH_HZ (72, 90 or 120; default: the VR tab's Refresh Rate, else 120), AF_FPS=60 (a test: 60 fps at
 # 90 Hz, frames alternating one and two refreshes; the VR tab's third Refresh Rate choice does the same), AF_VRTIMING=0 (no compositor log), AF_THROTTLE=1 (a test: SteamVR
 # paces the game to every other refresh and makes the second refresh itself), AF_FDM (0: Valve's foveation layer
-# VK_LAYER_VALVE_fdm_injection removed, 1: left as Steam set it; unset: as Steam set it), AF_VRCMD,
+# VK_LAYER_VALVE_fdm_injection removed, 1: left as Steam set it; unset: as Steam set it), AF_RPO (1: Valve's render pass
+# layer VK_LAYER_VALVE_rpo left as Steam set it, which doubles the picture; 0 and unset: removed), AF_VRCMD,
 # AF_HEADSET_FLAG, AF_LOGS, AF_KEEP (sessions of logs kept, default 12), LARECOMP_DATA_ROOT. session.env is sourced by the shell,
 # so a value may use $STAMP (the launch time) and $LOGS: LARECOMP_XR_POSE_LOG=$LOGS/pose-$STAMP.log is one file per launch.
 HERE=$(dirname "$(readlink -f "$0")")
@@ -47,22 +48,31 @@ if [ -f "$ROOT/session.env" ]; then
     [ -n "${AF_FLAT:-}" ] && FLAT=$AF_FLAT
 fi
 
+drop_layer() {  # out of VK_INSTANCE_LAYERS, where Steam lists the layers it wants in every game
+    [ -n "${VK_INSTANCE_LAYERS:-}" ] || return 0
+    VK_INSTANCE_LAYERS=$(printf '%s' "$VK_INSTANCE_LAYERS" | tr ':' '\n' | grep -vx "$1" | paste -sd: -)
+    if [ -n "$VK_INSTANCE_LAYERS" ]; then export VK_INSTANCE_LAYERS; else unset VK_INSTANCE_LAYERS; fi
+}
 # Valve's foveation layer (VK_LAYER_VALVE_fdm_injection, SteamVR's eye-tracked foveation). AF_FDM=0 takes it out
 # (DISABLE_VULKAN_FDM_INJECTION_LAYER=1, and it is dropped from VK_INSTANCE_LAYERS: Steam lists it there, which overrides
 # the variable); AF_FDM=1 and unset leave what Steam set. The log says which, and what the list held.
-log "AF_FDM=${AF_FDM:-unset}, VK_INSTANCE_LAYERS='${VK_INSTANCE_LAYERS:-}', DISABLE_VULKAN_FDM_INJECTION_LAYER='${DISABLE_VULKAN_FDM_INJECTION_LAYER:-}'"
+log "AF_FDM=${AF_FDM:-unset}, AF_RPO=${AF_RPO:-unset}, VK_INSTANCE_LAYERS='${VK_INSTANCE_LAYERS:-}', DISABLE_VULKAN_FDM_INJECTION_LAYER='${DISABLE_VULKAN_FDM_INJECTION_LAYER:-}', RPO_DEBUG='${RPO_DEBUG:-}', FDM_DEBUG='${FDM_DEBUG:-}'"
 case "${AF_FDM:-}" in
     0)
         export DISABLE_VULKAN_FDM_INJECTION_LAYER=1
-        if [ -n "${VK_INSTANCE_LAYERS:-}" ]; then
-            VK_INSTANCE_LAYERS=$(printf '%s' "$VK_INSTANCE_LAYERS" | tr ':' '\n' | grep -v '^VK_LAYER_VALVE_fdm_injection$' | paste -sd: -)
-            if [ -n "$VK_INSTANCE_LAYERS" ]; then export VK_INSTANCE_LAYERS; else unset VK_INSTANCE_LAYERS; fi
-        fi
+        drop_layer VK_LAYER_VALVE_fdm_injection
         log "AF_FDM=0: Valve's foveation layer is off (VK_INSTANCE_LAYERS now '${VK_INSTANCE_LAYERS:-}')"
         ;;
     1) log "AF_FDM=1: Valve's foveation layer left as Steam set it" ;;
     "") ;;
     *) log "AF_FDM=$AF_FDM is not 0 or 1: left as Steam set it" ;;
+esac
+# Valve's render pass layer (VK_LAYER_VALVE_rpo). While it is loaded SteamVR gives every swapchain of two layers a depth
+# image of its own and hands it to the compositor with the picture (docs/af/STEREO.md "Swapchains"); the game never
+# submits a depth. Out unless AF_RPO=1.
+case "${AF_RPO:-0}" in
+    1) log "AF_RPO=1: Valve's render pass layer left as Steam set it" ;;
+    *) drop_layer VK_LAYER_VALVE_rpo; log "Valve's render pass layer is off (VK_INSTANCE_LAYERS now '${VK_INSTANCE_LAYERS:-}'; AF_RPO=1 leaves it)" ;;
 esac
 
 export LARECOMP_DATA_ROOT=${LARECOMP_DATA_ROOT:-$HOME/.local/share/lasrecomp}

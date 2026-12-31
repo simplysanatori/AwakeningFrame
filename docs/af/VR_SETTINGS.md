@@ -82,6 +82,9 @@ which overrides the variable. `AF_FDM=1` leaves what Steam set, and so does no v
 with the value and what `VK_INSTANCE_LAYERS` held, which says whether the layer was on. It is separate from the game's own Foveation
 row, which sets the shading-rate map the game submits.
 
+Valve's render pass layer (`VK_LAYER_VALVE_rpo`) is always taken out of `VK_INSTANCE_LAYERS`; `AF_RPO=1` leaves it in. While it is loaded
+SteamVR adds a depth of its own to the eyes' pictures (docs/af/STEREO.md "Swapchains"). The same log line names the value.
+
 ## Defaults and the saved file
 
 Defaults: Refresh Rate 120 Hz (60 FPS), Foveation High, Dynamic Resolution On (floor 1152 px; 10 ms budget at 120 Hz), Table Edge Off, Turning

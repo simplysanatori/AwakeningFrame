@@ -100,7 +100,7 @@ rm -f "$T/Games/AwakeningFrame/session.env"
 L=VK_LAYER_MESA_overlay:VK_LAYER_VALVE_fdm_injection:VK_LAYER_other
 sleep 1; VK_INSTANCE_LAYERS=$L "$APP/awakeningframe.sh" > /dev/null; RUN6=$(ls -t "$T"/Games/AwakeningFrame/logs/run-*.log | head -1)
 check "AF_FDM unset: the layer list is untouched" grep -qx "fake env: FDM_OFF=unset LAYERS=$L" "$RUN6"
-check "AF_FDM unset: the log names the list" grep -q "AF_FDM=unset, VK_INSTANCE_LAYERS='$L'" "$RUN6"
+check "AF_FDM unset: the log names the list" grep -q "AF_FDM=unset, AF_RPO=unset, VK_INSTANCE_LAYERS='$L'" "$RUN6"
 echo 'AF_FDM=1' > "$T/Games/AwakeningFrame/session.env"
 sleep 1; VK_INSTANCE_LAYERS=$L "$APP/awakeningframe.sh" > /dev/null; RUN7=$(ls -t "$T"/Games/AwakeningFrame/logs/run-*.log | head -1)
 check "AF_FDM=1: the layer list is untouched" grep -qx "fake env: FDM_OFF=unset LAYERS=$L" "$RUN7"
@@ -108,11 +108,21 @@ check "AF_FDM=1: logged" grep -q "AF_FDM=1: Valve's foveation layer left as Stea
 echo 'AF_FDM=0' > "$T/Games/AwakeningFrame/session.env"
 sleep 1; VK_INSTANCE_LAYERS=$L "$APP/awakeningframe.sh" > /dev/null; RUN8=$(ls -t "$T"/Games/AwakeningFrame/logs/run-*.log | head -1)
 check "AF_FDM=0: the layer is dropped from the list, the others kept" grep -qx "fake env: FDM_OFF=1 LAYERS=VK_LAYER_MESA_overlay:VK_LAYER_other" "$RUN8"
-check "AF_FDM=0: logged with the list it found" grep -q "AF_FDM=0, VK_INSTANCE_LAYERS='$L'" "$RUN8"
+check "AF_FDM=0: logged with the list it found" grep -q "AF_FDM=0, AF_RPO=unset, VK_INSTANCE_LAYERS='$L'" "$RUN8"
 sleep 1; VK_INSTANCE_LAYERS=VK_LAYER_VALVE_fdm_injection "$APP/awakeningframe.sh" > /dev/null; RUN9=$(ls -t "$T"/Games/AwakeningFrame/logs/run-*.log | head -1)
 check "AF_FDM=0, the layer alone in the list: the variable is unset" grep -qx "fake env: FDM_OFF=1 LAYERS=unset" "$RUN9"
 sleep 1; "$APP/awakeningframe.sh" > /dev/null; RUN10=$(ls -t "$T"/Games/AwakeningFrame/logs/run-*.log | head -1)
 check "AF_FDM=0, no list: only the disable variable is set" grep -qx "fake env: FDM_OFF=1 LAYERS=unset" "$RUN10"
+rm -f "$T/Games/AwakeningFrame/session.env"
+# AF_RPO: Valve's render pass layer. Out unless AF_RPO=1; the others stay
+L2=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection
+sleep 1; VK_INSTANCE_LAYERS=$L2 "$APP/awakeningframe.sh" > /dev/null; RUN12=$(ls -t "$T"/Games/AwakeningFrame/logs/run-*.log | head -1)
+check "AF_RPO unset: the render pass layer is dropped, the foveation layer kept" grep -qx "fake env: FDM_OFF=unset LAYERS=VK_LAYER_VALVE_fdm_injection" "$RUN12"
+sleep 1; VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo "$APP/awakeningframe.sh" > /dev/null; RUN13=$(ls -t "$T"/Games/AwakeningFrame/logs/run-*.log | head -1)
+check "AF_RPO unset, the layer alone in the list: the variable is unset" grep -qx "fake env: FDM_OFF=unset LAYERS=unset" "$RUN13"
+echo 'AF_RPO=1' > "$T/Games/AwakeningFrame/session.env"
+sleep 1; VK_INSTANCE_LAYERS=$L2 "$APP/awakeningframe.sh" > /dev/null; RUN14=$(ls -t "$T"/Games/AwakeningFrame/logs/run-*.log | head -1)
+check "AF_RPO=1: the layer list is untouched" grep -qx "fake env: FDM_OFF=unset LAYERS=$L2" "$RUN14"
 rm -f "$T/Games/AwakeningFrame/session.env"
 # logs: session.env kept per launch, $STAMP / $LOGS usable in it, and a log no run copied is kept at the next launch
 LG=$T/Games/AwakeningFrame/logs

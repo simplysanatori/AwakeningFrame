@@ -1,5 +1,8 @@
 // XR_KHR_vulkan_enable2 (the instance and device made by the runtime from LAS's own create infos) and the swapchains
 // (from GalaxyFrame's xr_gfx_vk.cpp attach / createChain).
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <dlfcn.h>
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -248,6 +251,20 @@ void xr_chains_limit(int *limit, double *again_s) {  // (the log's: the values c
     *limit = room.refused ? room.limit : 0, *again_s = room.refused && left > 0 ? left / 1e9 : 0;
 }
 
+// Valve's render pass layer is in this process (Steam lists it in VK_INSTANCE_LAYERS). SteamVR asks the same way, and then
+// gives every colour swapchain of exactly two layers a depth image of its own, which its compositor gets with the
+// picture ("Created rpo depth images for Vulkan swapchain N" in SteamVR's xrclient log). The game submits no depth, so
+// what is in there isn't the picture's. A swapchain of one layer gets none.
+static bool steam_depth(void) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    void *h = dlopen("libVkLayer_VALVE_rpo.so", RTLD_NOW | RTLD_NOLOAD);
+    if (h) dlclose(h);
+    return h != NULL;
+#else
+    return false;
+#endif
+}
+
 bool xr_chains_create(uint32_t hud_w, uint32_t hud_h) {
     if (!pick_format()) { LOG("[xr] the runtime offers no 8-bit sRGB swapchain format\n"); return false; }
     uint32_t nv = 0;
@@ -268,9 +285,15 @@ bool xr_chains_create(uint32_t hud_w, uint32_t hud_h) {
     }
     // Both eyes in one swapchain of two layers, for these and the re-shown refreshes' images: half as many of the 16
     // SteamVR on the Steam Frame gives (xr_chain_plan.h). Each eye is drawn through a view of its own layer, at 0,0 as in
-    // an image of its own. LARECOMP_XR_EYE_LAYERS=0, or a runtime that refuses them: one swapchain an eye
+    // an image of its own. LARECOMP_XR_EYE_LAYERS=0, a runtime that refuses them, or SteamVR adding a depth to them
+    // (steam_depth; LARECOMP_XR_EYE_LAYERS=1: even so): one swapchain an eye
     const char *le = getenv("LARECOMP_XR_EYE_LAYERS");
-    g_xr.eye_layers = !(le && atoi(le) == 0) && eye_w[0] == eye_w[1] && eye_h[0] == eye_h[1];
+    bool made_up = steam_depth();
+    g_xr.eye_layers = (le ? atoi(le) != 0 : !made_up) && eye_w[0] == eye_w[1] && eye_h[0] == eye_h[1];
+    if (made_up)
+        LOG("[xr] Valve's render pass layer is loaded (VK_LAYER_VALVE_rpo): %s\n", g_xr.eye_layers
+            ? "SteamVR adds a depth of its own to the eyes' pictures, two layers of one image (LARECOMP_XR_EYE_LAYERS=1)"
+            : "one swapchain an eye, so SteamVR adds no depth of its own to the pictures");
     while (!eyes_create(g_xr.eyes[0], false, g_xr.eye_layers) || !eyes_create(g_xr.eyes[1], false, g_xr.eye_layers)) {
         for (int k = 0; k < 4; k++) xr_chain_destroy(&g_xr.eyes[k / 2][k % 2]);
         if (!g_xr.eye_layers) return false;
