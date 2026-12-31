@@ -347,8 +347,13 @@ static bool set_done(const XrSet *p, uint64_t done) {
 // 120 Hz. So a set that is done sooner waits for its turn, and the one waiting behind it takes up a frame that came late.
 // Both waiting and done for a while: they only make the picture older, and one is shown for a refresh less.
 #define EVEN_FULL 16  // refreshes in a row
-static struct { XrTime at; int full; } even;
-static int even_run(XrTime pdt) { return pdt && even.at ? (int)((double)(pdt - even.at) * g_xr.display_hz / 1e9 + 0.5) : 0; }
+static struct { XrTime at; int full, seen; } even;  // (seen: refreshes since, as they came)
+// By the display's time, where a refresh left out counts too, and at least as many as came: SteamVR's stands still while
+// nobody wears the headset
+static int even_run(XrTime pdt) {
+    int n = pdt && even.at ? (int)((double)(pdt - even.at) * g_xr.display_hz / 1e9 + 0.5) : 0;
+    return n > even.seen ? n : even.seen;
+}
 static bool even_early(XrTime pdt, uint64_t done) {  // the oldest set is done: too soon for it?
     even.full = g_xr.npending > 1 && set_done(&g_xr.pending[1], done) ? even.full + 1 : 0;
     if (!pdt || !g_xr.shown_any || !even.at || xr_bfi_armed() || even_run(pdt) >= (int)(g_xr.display_hz / 60 + 0.05f)) return false;
@@ -359,13 +364,14 @@ static bool even_early(XrTime pdt, uint64_t done) {  // the oldest set is done: 
 static void even_shown(XrTime pdt) {
     int n = even_run(pdt);
     if (n > 0) st.runs[n < 5 ? n - 1 : 4]++;
-    even.at = pdt;
+    even.at = pdt, even.seen = 0;
 }
 
 void xr_release_completed(XrTime pdt) {
     pthread_mutex_lock(&g_xr.mu);
     uint64_t done = vk_completed_seq();
     if (g_xr.shown_any) reshow_release(&g_xr.shown, done, pdt, false);
+    if (pdt) even.seen++;
     for (int i = 0; i < g_xr.npending; i++) {
         XrSet *p = &g_xr.pending[i];
         reshow_release(p, done, pdt, false);
