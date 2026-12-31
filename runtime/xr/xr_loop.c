@@ -584,6 +584,90 @@ static XrCompositionLayerQuad eye_plane(const XrCompositionLayerProjectionView *
                                                 v->pose.position.z + c.z + 2 * (q.w * a.z + b.z)}}};
 }
 
+// How far off each refresh's picture was: the head's pose at its display time, asked for once that time is past, against the
+// pose the picture shown was drawn for. A compositor that shows a picture as it is shows this error whole, and what it
+// changes by from one refresh to the next is the double image. Beside it the same for a pose asked for at the refresh
+// itself, which is what an app that draws in its own refresh has. By what was shown: the set's own picture, an in-between,
+// or one shown again. Also how often the view's shape (fov) was another than SteamVR gives at that refresh: it can change
+// by 1.7 degrees between refreshes. Every 5 s in the log; LARECOMP_XR_VIEW_LOG=0: off
+#define VE_N 8
+#define VE_BINS 200  // of 0.05 degrees
+static struct {
+    struct { XrTime t; XrSpace space; XrView v, now; int kind; bool has_now; } q[VE_N];
+    unsigned head;
+    struct { uint32_t n, bin[VE_BINS], shape; double deg, mm, max; } k[3], plain;
+    struct { uint32_t n, bin[VE_BINS]; double max; } step;
+    float last[3];
+    bool have_last;
+} ve;
+static float ve_bin(const uint32_t *bin, uint32_t n, float q) {
+    uint32_t sum = 0;
+    for (int i = 0; i < VE_BINS; i++) if ((sum += bin[i]) >= q * n) return 0.05f * (i + 1);
+    return 0.05f * VE_BINS;
+}
+static void ve_add(uint32_t *bin, double *max, float deg) {
+    bin[deg >= 0.05f * VE_BINS ? VE_BINS - 1 : (int)(deg / 0.05f)]++;
+    if (deg > *max) *max = deg;
+}
+// the turn from a to b, as a vector in degrees in the space's axes
+static void ve_turn(const XrQuaternionf *a, const XrQuaternionf *b, float out[3]) {
+    float w = b->w * a->w + b->x * a->x + b->y * a->y + b->z * a->z;  // (b * conjugate a)
+    float x = b->x * a->w - b->w * a->x - b->y * a->z + b->z * a->y, y = b->y * a->w - b->w * a->y - b->z * a->x + b->x * a->z,
+          z = b->z * a->w - b->w * a->z - b->x * a->y + b->y * a->x;
+    float g = (w < 0 ? -2 : 2) * 57.29578f;  // (small angles)
+    out[0] = x * g, out[1] = y * g, out[2] = z * g;
+}
+static float ve_len(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+static void view_error(XrTime t, XrSpace space, const XrView *v, int kind) {
+    static int on = -1;
+    if (on < 0) on = !getenv("LARECOMP_XR_VIEW_LOG") || atoi(getenv("LARECOMP_XR_VIEW_LOG")) != 0;
+    if (!on) return;
+    XrView at[2];
+    XrTime now = (XrTime)plat_now_ns() + atomic_load(&g_xr.xr_minus_plat);
+    for (unsigned i = ve.head; i < ve.head + VE_N; i++) {  // (the oldest first)
+        typeof(ve.q[0]) *e = &ve.q[i % VE_N];
+        if (!e->t || e->t > now - 1000000) continue;
+        XrTime was = e->t;
+        e->t = 0;
+        if (now - was > 45000000 || !xr_locate_in(was, e->space, at)) { ve.have_last = false; continue; }
+        float d[3], p[3];
+        ve_turn(&at[0].pose.orientation, &e->v.pose.orientation, d);
+        float dx = e->v.pose.position.x - at[0].pose.position.x, dy = e->v.pose.position.y - at[0].pose.position.y, dz = e->v.pose.position.z - at[0].pose.position.z;
+        typeof(ve.k[0]) *k = &ve.k[e->kind];
+        k->n++, k->deg += ve_len(d), k->mm += 1000 * sqrtf(dx * dx + dy * dy + dz * dz);
+        ve_add(k->bin, &k->max, ve_len(d));
+        if (e->has_now) {
+            k->shape += fabsf(e->v.fov.angleLeft - e->now.fov.angleLeft) > 0.005f || fabsf(e->v.fov.angleUp - e->now.fov.angleUp) > 0.005f;
+            ve_turn(&at[0].pose.orientation, &e->now.pose.orientation, p);
+            dx = e->now.pose.position.x - at[0].pose.position.x, dy = e->now.pose.position.y - at[0].pose.position.y, dz = e->now.pose.position.z - at[0].pose.position.z;
+            ve.plain.n++, ve.plain.deg += ve_len(p), ve.plain.mm += 1000 * sqrtf(dx * dx + dy * dy + dz * dz);
+            ve_add(ve.plain.bin, &ve.plain.max, ve_len(p));
+        }
+        if (ve.have_last) {
+            float c[3] = {d[0] - ve.last[0], d[1] - ve.last[1], d[2] - ve.last[2]};
+            ve.step.n++, ve_add(ve.step.bin, &ve.step.max, ve_len(c));
+        }
+        memcpy(ve.last, d, sizeof d), ve.have_last = true;
+    }
+    typeof(ve.q[0]) *e = &ve.q[ve.head++ % VE_N];
+    e->t = t, e->space = space, e->v = *v, e->kind = kind;
+    if ((e->has_now = xr_locate_in(t, space, at))) e->now = at[0];
+}
+static void view_error_log(void) {
+    static const char *const name[3] = {"the game's own pictures", "in-betweens", "shown again"};
+    char s[640];
+    int at = 0;
+    for (int i = 0; i < 3; i++)
+        if (ve.k[i].n)
+            at += snprintf(s + at, sizeof s - at, "%s %u: %.2f deg on average, a tenth over %.2f, at most %.2f, %.1f mm, another shape %u; ", name[i],
+                           ve.k[i].n, ve.k[i].deg / ve.k[i].n, ve_bin(ve.k[i].bin, ve.k[i].n, 0.9f), ve.k[i].max, ve.k[i].mm / ve.k[i].n, ve.k[i].shape);
+    if (at && ve.plain.n)
+        LOG("[xr] off the head when shown: %sasked for at the refresh itself %.2f, a tenth over %.2f, %.1f mm; from one refresh to the "
+            "next a tenth over %.2f, at most %.2f\n", s, ve.plain.deg / ve.plain.n, ve_bin(ve.plain.bin, ve.plain.n, 0.9f),
+            ve.plain.mm / ve.plain.n, ve_bin(ve.step.bin, ve.step.n, 0.9f), ve.step.max);
+    memset(ve.k, 0, sizeof ve.k), memset(&ve.plain, 0, sizeof ve.plain), memset(&ve.step, 0, sizeof ve.step);
+}
+
 static void end_frame(const XrFrameState *fs, bool new_set) {
     XrCompositionLayerProjectionView pv[2];
     XrCompositionLayerProjection proj = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION};
@@ -600,6 +684,7 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
     // late for its flash, its in-between lit on the refresh after its own, would have that in-between again (prev; not
     // while the watchdog lights every refresh)
     bool lit = true, first = new_set, old_way = false;  // (old_way: LARECOMP_XR_PLANE_AB's turn without the planes)
+    int kind = -1;  // (view_error: what this refresh shows)
     atomic_store(&g_xr.ended_t, fs->predictedDisplayTime);
     static struct { uint64_t serial; int k; bool lit; } prev;
     if (bfi.on && fs->shouldRender && g_xr.shown_any) {
@@ -633,6 +718,8 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
                 while (k > 0 && !(s->rs_ok[k - 1] && s->rs_rel[k - 1])) k--;
             }
             if (!new_set && s->refreshes) st.rep++, st.rep_own += k && k == due, st.rep_old += k && k != due;
+            static struct { uint64_t serial; int k; } was;
+            kind = was.serial == s->serial && was.k == k ? 2 : k ? 1 : 0, was.serial = s->serial, was.k = k;
             XrView fresh[2];
             int mode = xr_reproj_mode();
             if (k) {
@@ -763,9 +850,11 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
     if (t2 - t1 > 2000000) st.end_slow++;
     if (t1 - t0 > 1000000) st.lock_slow++;
     xr_ok_(r, "xrEndFrame");
+    if (kind >= 0) view_error(fs->predictedDisplayTime, proj.space, &(XrView){.pose = pv[0].pose, .fov = pv[0].fov}, kind);
 }
 
 static void log_stats(double secs) {
+    view_error_log();
     pthread_mutex_lock(&g_xr.mu);
     LOG("[xr] %.0f s: %llu refreshes at %.0f Hz (%llu missed), %llu vsyncs, %llu sets shown (%.1f ms after submission), "
         "%llu refreshes re-showed a set, %llu waited for the GPU, %llu without layers; presenting: %llu waits (%.2f ms avg), "

@@ -36,6 +36,8 @@
 //   MOCK_XR_FOV=l,r,u,d      per-eye fov in degrees (-48,48,48,-48)
 //   MOCK_XR_FOV_RIGHT=l,r,u,d the right eye's own fov (default: MOCK_XR_FOV; "mirror": MOCK_XR_FOV mirrored, -r,-l,u,d,
 //                            as a headset whose eyes see further outward than inward)
+//   MOCK_XR_FOV_FLIP=<tan>   each eye's fov shifted sideways and up by this (in tangents), the other way at every other
+//                            display time: SteamVR on the Frame flips between two shapes, +-0.0445, for minutes at a time
 //   MOCK_XR_CANT=<deg>       each eye's view turned outward by this (canted displays; 0)
 //   MOCK_XR_POSE=<spec>      head pose in STAGE: sway (default: yaw +-17 deg at 0.5 Hz, 1.6 m up) |
 //                            static[:x,y,z,yaw[,pitch[,roll]]] (metres, degrees) | file:<path>
@@ -607,6 +609,13 @@ static Pose predictedHead(double t) {
 #define LOCATES 32
 static struct { XrTime time; XrPosef pose[2]; } gLocates[LOCATES];
 static int gLocateNext = 0;
+static float gFovFlip = 0;  // MOCK_XR_FOV_FLIP
+static XrFovf fovAt(int e, XrTime t) {
+    XrFovf f = e ? gFovR : gFov;
+    if (gFovFlip == 0) return f;
+    float d = (llround((double)(relTime(t) - gT0) / (double)gPeriod) & 1) ? gFovFlip : -gFovFlip;
+    return (XrFovf){atanf(tanf(f.angleLeft) + d), atanf(tanf(f.angleRight) + d), atanf(tanf(f.angleUp) + d), atanf(tanf(f.angleDown) + d)};
+}
 static XrResult XRAPI_CALL mLocateViews(XrSession s, const XrViewLocateInfo* li, XrViewState* vs, uint32_t cap, uint32_t* count, XrView* v) {
     (void)s;
     if (li->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
@@ -623,7 +632,7 @@ static XrResult XRAPI_CALL mLocateViews(XrSession s, const XrViewLocateInfo* li,
         float ca = e ? -gCant : gCant;  // (yaw about +y: positive turns left, outward for the left eye)
         Pose eye = pcompose(head, (Pose){{0, sinf(ca * 0.5f), 0, cosf(ca * 0.5f)}, {e ? gIpd * 0.5f : -gIpd * 0.5f, 0, 0}});
         v[e].pose = toXr(pcompose(inBase, eye));
-        v[e].fov = e ? gFovR : gFov;
+        v[e].fov = fovAt(e, li->displayTime);
         gLocates[gLocateNext].pose[e] = v[e].pose;
     }
     gLocates[gLocateNext].time = li->displayTime;
@@ -2008,6 +2017,7 @@ static void init(void) {
         if (!strcmp(v, "mirror")) gFovR = (XrFovf){-gFov.angleRight, -gFov.angleLeft, gFov.angleUp, gFov.angleDown};
         else if (sscanf(v, "%f,%f,%f,%f", &l, &r, &u, &d) == 4) gFovR = (XrFovf){l * D2R, r * D2R, u * D2R, d * D2R};
     }
+    if ((v = getenv("MOCK_XR_FOV_FLIP"))) gFovFlip = (float)atof(v);
     if ((v = getenv("MOCK_XR_CANT"))) gCant = (float)atof(v) * D2R;
     if ((v = getenv("MOCK_XR_SHOT"))) snprintf(gShotSpec, sizeof(gShotSpec), "%s", v);
     if ((v = getenv("MOCK_XR_SHOT_DIR"))) gShotDir = v;

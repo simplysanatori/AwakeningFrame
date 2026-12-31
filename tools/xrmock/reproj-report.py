@@ -112,8 +112,12 @@ def image(key):
     if key not in cache: cache[key] = pgm(dumps[key])
     return cache[key]
 
-def register_rot(A, B, g, R0):
-    # the rotation D (rays of B's frame into A's) minimising |A(pix(D ray_B)) - B|, Gauss-Newton, from R0
+def geo(key): return Geo(imgs[key], image(key).shape)
+
+def register_rot(ka, kb, R0):
+    # the rotation D (rays of B's frame into A's) minimising |A(pix(D ray_B)) - B|, Gauss-Newton, from R0. Each image with
+    # its own fov (MOCK_XR_FOV_FLIP)
+    A, B, ga, g = image(ka), image(kb), geo(ka), geo(kb)
     h, w = B.shape
     vv, uu = np.mgrid[h // 8:h - h // 8:2, w // 8:w - w // 8:2].astype(np.float64)
     rb = g.rays(uu.ravel(), vv.ravel())
@@ -122,11 +126,11 @@ def register_rot(A, B, g, R0):
         As, Bs = blur(A, s), blur(B, s)
         b, _ = bilinear(Bs, uu.ravel(), vv.ravel())
         for _ in range(6):
-            r0, ok = bilinear(As, *g.pix(D @ rb))
+            r0, ok = bilinear(As, *ga.pix(D @ rb))
             J = []
             for k in range(3):
                 e = np.zeros(3); e[k] = 2e-4
-                rk, _ = bilinear(As, *g.pix(expm(e) @ D @ rb))
+                rk, _ = bilinear(As, *ga.pix(expm(e) @ D @ rb))
                 J.append((rk - r0) / 2e-4)
             J = np.stack(J, 1)
             res = r0 - b
@@ -181,7 +185,7 @@ if motion == 'turn':
     for i in range(1, min(len(mains), 60)):
         A, B = mains[i - 1], mains[i]
         R0 = claimR(imgs[A]).T @ claimR(imgs[B])
-        D = register_rot(image(A), image(B), g, R0)
+        D = register_rot(A, B, R0)
         chk.append(deg(np.linalg.norm(rotvec(R0.T @ D))))
     print('registration check (consecutive rendered images against their claims): %s deg' % stats(chk))
     content = {}
@@ -189,7 +193,7 @@ if motion == 'turn':
         if k[0] in own: content[k] = claimR(imgs[k]); continue
         A = mains[nearest_main(imgs[k]['t'], before=True)]  # (its set's own: the next set can be another scene)
         R0 = claimR(imgs[A]).T @ claimR(imgs[k])
-        content[k] = claimR(imgs[A]) @ register_rot(image(A), image(k), g, R0)
+        content[k] = claimR(imgs[A]) @ register_rot(A, k, R0)
     first, again = {'pin': [], 'rep': []}, {'pin': [], 'rep': []}
     rows = []
     seen = set()
@@ -217,7 +221,7 @@ if motion == 'turn':
             C = claimR(imgs[pk])
             if k == pk: D = np.eye(3)
             else:
-                if (pk, k) not in pairs: pairs[(pk, k)] = register_rot(image(pk), image(k), g, C.T @ claimR(imgs[k]))
+                if (pk, k) not in pairs: pairs[(pk, k)] = register_rot(pk, k, C.T @ claimR(imgs[k]))
                 D = pairs[(pk, k)]
             dbl.append(deg(np.linalg.norm(rotvec((pT.T @ C).T @ (T.T @ C @ D)))))
         prev = (k, T)

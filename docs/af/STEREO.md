@@ -716,7 +716,8 @@ refreshes) and the phase moves.
 | `LARECOMP_XR_REPROJ=off\|fresh\|rot\|pos\|follow` | the refreshes that show a set again: as rendered (default), a fresh pose on the same images (a test), or drawn again for their own pose (above; the VR tab's Reprojection row) |
 | `LARECOMP_XR_REPROJ_SKIP=<px>`, `_ITER=<n>`, `_LOG=1` | no images below that much motion (0.25 px); the depth search's reads (3, at most 8); the `[reproj]` line (above) |
 | `LARECOMP_XR_REPROJ_MV=1`, `_RECT=1` | the redraw: both eyes in one multiview pass; only the eye's rendered size drawn, the layer naming that part (both off; above) |
-| `LARECOMP_XR_EYE_LAYERS=0` | a swapchain an eye instead of one for both ("Swapchains" above) |
+| `LARECOMP_XR_EYE_LAYERS=0` | a swapchain an eye instead of one for both ("Swapchains" above); `1`: one for both even with Valve's render pass layer loaded |
+| `LARECOMP_XR_VIEW_LOG=0` | no `[xr] off the head when shown` line. It says every 5 s how far each refresh's picture was from where the head was at its display time (asked for afterwards), for the game's own pictures, in-betweens and those shown again; the same for a pose asked for at the refresh itself; how much that changes from one refresh to the next (the double image); and how often SteamVR gave another view shape by then |
 | `LARECOMP_XR_REPROJ_JOINT=0` | a test: a set released before its redraws are done (above); default: only once they are |
 | `LARECOMP_XR_INBETWEEN=0\|1\|2` | in-between frames (above; the VR tab's In-between Frames row, On = 1): off (default), the refreshes after a set's first, every refresh |
 | `LARECOMP_XR_INBETWEEN_LEAD_MS=<ms>` | with `2`: L fixed (default: adapted, above) |
