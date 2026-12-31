@@ -130,6 +130,7 @@ float vr_cull_far_reach(void) { return C.init ? scene_table() : 0.0f; }
 // (Fade Distance, vr_cull.h) how far a set fade asks the table's culling to reach; 0: not
 static _Atomic float g_fade_want;
 static float box_reach(void) { return fminf(15.0f * (C.rooms + 0.5f), 12.0f * (C.rooms + 0.5f)); }
+static _Atomic float g_most_now = 1e9f;  // (vr_scene_set_far) no farther than this just now, whatever is asked for
 static bool table_follows(void) { return C.table && C.mode == VR_CULL_FIT && !C.given_ex; }
 static float surroundings_table(int m) {  // the table culling's reach the Surroundings' mode asks for
     bool far_ = C.far_ && table_follows() && (m == VR_SCENE_LOW || m == VR_SCENE_FULL);
@@ -138,7 +139,7 @@ static float surroundings_table(int m) {  // the table culling's reach the Surro
 static float wanted_table(int m) {  // and with the fade's. Backdrop draws past the table itself: nothing to add
     bool can = table_follows() && m != VR_SCENE_BACKDROP && (m == VR_SCENE_OFF || C.far_);
     float want = atomic_load(&g_fade_want);  // (up to VR_FADE_NORMAL the footprint has it: no reach, no ring draws)
-    return fmaxf(surroundings_table(m), can && want > VR_FADE_NORMAL ? want : 0.0f);
+    return fminf(fmaxf(surroundings_table(m), can && want > VR_FADE_NORMAL ? want : 0.0f), atomic_load(&g_most_now));
 }
 static void scene_params(bool wide) {  // the box, tangent cap and ring margin: wide (Low, Full, Backdrop capturing) or not
     float r = C.rooms;
@@ -174,7 +175,7 @@ float vr_cull_fade_reach(float want, bool *follows) {
     atomic_store(&g_fade_want, want);
     if (wanted_table(m) != scene_table()) scene_refresh(m);  // (not the mode: the VR tab's to set)
     if (follows) *follows = table_follows() && (m == VR_SCENE_OFF || m == VR_SCENE_BACKDROP || C.far_);
-    return want;
+    return m == VR_SCENE_BACKDROP ? want : fminf(want, atomic_load(&g_most_now));
 }
 float vr_cull_surroundings_reach(void) {
     if (!C.init) init();
@@ -189,13 +190,15 @@ void vr_scene_backdrop_wide(bool on) {
     if (!C.init) init();
     if (atomic_load(&g_scene) == VR_SCENE_BACKDROP) scene_params(on);
 }
-// (hle/stream.c, the game thread) Full's reach while more rooms than the game's own 7 x 7 stay loaded; 0: SCENE_REACH_FULL
-void vr_scene_set_far(float reach) {
+// (hle/stream.c, the game thread, once a frame) most: Full's reach with the rooms that may be kept loaded; now: how far
+// anything may be drawn at the moment, by the rooms that are there and the frame's time
+void vr_scene_set_far(float now, float most) {
     if (!C.init) init();
-    float r = reach > 0 ? reach : SCENE_REACH_FULL;
-    if (C.given_reach || C.reach[1] == r) return;
-    C.reach[1] = r;
-    if (atomic_load(&g_scene) == VR_SCENE_FULL && atomic_load(&g_reach) > 0) atomic_store(&g_reach, wanted_table(VR_SCENE_FULL));
+    if (C.given_reach) return;
+    C.reach[1] = most;
+    atomic_store(&g_most_now, now);
+    int m = atomic_load(&g_scene);
+    if (atomic_load(&g_reach) > 0) atomic_store(&g_reach, wanted_table(m));
 }
 int vr_scene_mode(void) {
     if (!C.init) init();

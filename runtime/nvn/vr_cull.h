@@ -43,7 +43,7 @@ enum { VR_SCENE_OFF, VR_SCENE_LOW, VR_SCENE_BACKDROP, VR_SCENE_FULL, VR_SCENE_N 
 void vr_scene_set_mode(int mode);
 int vr_scene_mode(void);
 #define SCENE_REACH_STOCK 34.0f  // Full's reach over the rooms the game itself keeps loaded, units
-void vr_scene_set_far(float reach);  // (hle/stream.c) Full's reach with more rooms kept loaded than the game's; 0: the usual one
+void vr_scene_set_far(float now, float most);  // (hle/stream.c) how far may be drawn just now, and Full's reach at the most
 bool vr_cull_room_awake(const float lo[3], const float hi[3]);  // (hle/stream.c) whether a room counts as in view for the game
 // (scene) Low and Full by default: how far they draw from the table's centre (units), with the table's own culling camera;
 // 0: another mode, or the box about the table (LARECOMP_VR_SCENE_FAR=0)

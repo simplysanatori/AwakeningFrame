@@ -301,6 +301,13 @@ In the VR mode (`stereo_wanted`) it is now on with copies:
   time 8.5 -> 5.4 ms at Mabe with no fps to gain, and it was not checked by eye there. `LARECOMP_GPU_OVERLAP=0` turns
   the VR overlap off.
 
+**The game's own 30 fps mode.** One late frame starts it, and it ends with a frame under 13.33 ms of CPU time. Its frames
+step the world twice, so where a step takes 8 ms or more it never ended by itself: with Full at 42 units on the Steam Frame a
+step was 10 ms, two of them 17, and the game stayed at 30 with the GPU at 12 ms. In the VR mode the pacer lets go of it
+(`own30_let_go`): after three such frames, when one step takes under 13.5 ms and the GPU fits, the game's most extra vsyncs
+is 0 for one frame. The forest went from 32 to 53 FPS with it. `LARECOMP_PACE_LET_GO=0` turns it off; the log says "stayed in
+its 30 fps mode by itself".
+
 The pacer (pace.c, `pace_xr_frame_ms`): in the VR mode at 100 Hz and up a 30 fps hold ends when the GPU fits 90% of the
 two-refresh frame (15.0 ms at 120 Hz; 84%, 14.0, once a return failed), whatever started the hold - the desktop's
 13 / 10 ms limits for holds started by late frames leave room for a window image VR doesn't have, and kept the forest at

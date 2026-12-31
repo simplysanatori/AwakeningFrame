@@ -294,7 +294,10 @@ game's 7 x 7 and Full's 34 units.
   more than 14 rooms are waiting. A level load itself still takes the game's 49 rooms.
 - Outside a level load the game moves one loading room on per frame (the count at `0x7000852d4c`). Three more move on
   with it while Full has its larger boxes (`LARECOMP_STREAM_MORE=<n>`).
-- Full's reach follows what is loaded about the table's centre: 34 units at the least, 42 at the most.
+- Full's reach follows what is loaded about the table's centre, 42 units at the most, and the frame's time.
+- **The frame's time** (`fit_reach`) limits Low, Full and a set Fade Distance alike. Under 78% of a game frame, by the GPU's
+  or 1.3 times the CPU's average, the reach goes out; over 84% it comes in, down to 24 units. A step out that had to be
+  taken back within 10 s doubles the wait for the next, up to a minute. `LARECOMP_STREAM_FIT=0`: not limited.
 - **The extra rooms stay asleep.** The game is told "in view" only for the rooms a reach of 34 units would show
   (`vr_cull_room_awake`), so the same rooms are awake and set up anew as before. The game loads a room as a whole, so the
   extra rooms' `.leb` files are read too.
@@ -307,6 +310,11 @@ game's 7 x 7 and Full's 34 units.
 Measured on the desktop (2026-12-30, heap touched in 2 MB pieces, the same warps with 49 and with 64 rooms): 1236 against
 1284 MB at Mabe Village, 1420 against 1516 MB after five level loads; 3 to 6.5 MB for each extra room. Draws per frame with
 Full at Mabe Village: 925 against 994.
+
+Measured on the Steam Frame (2026-12-31, simulated headset, 120 Hz, the game at 60, eyes of 1152 px, head correction on),
+Mabe Village and the forest: 42 units took 14.3 and 13.9 ms of GPU and the game fell short of 60 (59.1 and 56.0 FPS; with
+Table Edge Off 32 in the forest, `PASSES.md` "The game's own 30 fps mode"). With the limit the reach settles at 34 to 37 and
+30 to 34 units and the game stays at 60.0 and 59.4 to 59.7.
 
 `LARECOMP_STREAM_ROOMS=<n>[,<reach>]` sets how many rooms each way (3 the game's, 4 is 9 x 9, up to 7) and Full's reach.
 `LARECOMP_STREAM_ROOMS_LOG=<n>[,1]` logs the rooms every n frames: how many, their loading states, which are awake, how far

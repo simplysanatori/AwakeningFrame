@@ -19,7 +19,7 @@ the table draws"). Past it nothing exists until he gets closer. With Full on the
 | Off | `off` | the table's culling camera (`STREAM.md`: +-22.3 x +-23.6 units about the centre, the eyes' frusta) |
 | Low Quality | `low` | the same camera out to 28 units on every side, live; the draws past the table shaded in 2 x 2 fragments |
 | Backdrop | `backdrop` | the table as Off live; the rest from a still picture taken now and then (below) |
-| Full | `full` | the same camera out to 42 units on every side, live, or as far as rooms are loaded just then (34 at the least) |
+| Full | `full` | the same camera out to 42 units on every side, live, or as far as rooms are loaded and the frame has time for just then (24 at the least; `STREAM.md`) |
 
 The row is live (`vr_scene_set_mode`).
 

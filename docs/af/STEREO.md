@@ -293,6 +293,10 @@ paused game all get a picture a refresh. What moves in the game still moves at t
 - **The hand-over** needs no shared semaphore: the XR thread takes a set once the game's GPU work for it is done, as it
   always did. The images change queue family to `VK_QUEUE_FAMILY_EXTERNAL` at the end of the game's frame. A set is replaced
   only when no move still reads it (`xr_late_idle`).
+- **Three sets of images**: one shown, two on their way. With two, a frame had one game frame's time from its submission to
+  the refresh that took it, and at 14 ms of GPU it came late. A finished set waits until the one before has had its
+  refreshes (two at 120 Hz, `even_early`), so what moves in the game moves evenly; two that wait for 16 refreshes in a row
+  are one too many, and one is shown shorter. The log counts them: "game pictures shown for 1, 2, 3, 4 and more refreshes".
 - **The depth** (`late_eyes`) is kept as 1 / distance along the view, in 1/m, at half the eye's size, R16F: it can be read
   between pixels, and 0 is infinitely far. Of the four depths under a pixel the nearest counts, so the edge pixels of a near
   thing, which carry some of its colour, move with it. Where nothing was drawn it is the table's floor.

@@ -283,6 +283,7 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 
 | Variable | Values | What it does |
 |---|---|---|
+| `LARECOMP_PACE_LET_GO` | 0 | VR: leave the game in its own 30 fps mode when it stays there by itself (`docs/af/PASSES.md`). |
 | `LARECOMP_PACE` | 0 | Turn the frame pacer off (it holds the game's 30 fps mode when frames don't fit 60). |
 | `LARECOMP_SIM_SLOW_FRAME_MS` | ms | Sleep this long every frame after frame 2600, to simulate a slow machine. |
 | `LARECOMP_SLOW_FRAME_UNTIL` | frame | With `LARECOMP_SIM_SLOW_FRAME_MS`: stop at that frame (recovery tests). |

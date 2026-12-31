@@ -131,7 +131,7 @@ extern "C" void vr_tab_draw(float scale) {
     }
     grey(VRO_SCENE);
     if (opt_choice("Surroundings", &v.scene, g_vr_scene_names, VRS_N_SCENE, VRS_SCENE_OFF,
-                   desc(VRO_SCENE, "Shows the world around the table. Low Quality and Full run best at 90 Hz.")))
+                   desc(VRO_SCENE, "Shows the world around the table. Full goes as far as the game can draw at full speed.")))
         changed(VRO_SCENE);
 
     opt_section("Picture");
