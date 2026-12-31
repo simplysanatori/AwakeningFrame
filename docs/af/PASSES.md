@@ -160,6 +160,13 @@ The savings (all VR only, flat unchanged; on by default: the alias, the lazy cop
   (`[diet] in-betweens draw ...`). `2` (a test): not turned. `LARECOMP_VR_POST_SHOT=<frame>[,...]:<dir>` draws one in-between turned, not
   turned and with its own, for the same views.
 - `[diet] last passes:` counts both, every 1200 frames.
+- `LARECOMP_VR_COLOR_EARLY` (on; `0` off): a draw no eye sees leaves the eyes' colour pass before its program lookup, storage
+  copies and texture checks instead of after them, once its program is built; an in-between's draws into shared targets, which it
+  leaves out anyway, too. Only the render thread's time. With snow on the ground every draw goes the long way.
+- `LARECOMP_VR_REPLAY_SHARE` (on; `0` off): an in-between's draws that bind the same range with the same bytes share one uniform
+  block upload, as the frame's own draws do. The `[seen]` line, every 10 s, counts both.
+- `LARECOMP_VR_PASS_LEAN` (on; `0` off): Table Edge Passthrough leaves out the backdrop's colour and mask passes, which only the
+  other styles show ([EDGE.md](EDGE.md)).
 - `LARECOMP_VR_PREPASS` (`1` draws the full-size depth pre-pass, `0` leaves it out; without it: left out on Adreno, so on the
   Steam Frame, drawn elsewhere). Without the pre-pass the colour pass tests LESS_OR_EQUAL and writes depth, as it does for ring
   draws. The pictures at Mabe, the forest, the house and Tail Cave are the same but for what moves. More is shaded twice, but on the Frame

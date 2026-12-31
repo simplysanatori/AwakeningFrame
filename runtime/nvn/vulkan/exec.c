@@ -4441,6 +4441,28 @@ static bool cam_pair(int stage, Range r, uint64_t size, uint32_t rows, VkDescrip
     return true;
 }
 
+static uint64_t early_n[2], share_n[2];  // ([seen] log) draws left out early: the eyes' colour pass, an in-between's shared targets; a replay's blocks: shared, copied
+// (a replay) its uniform blocks come from the frame's log, where every draw has its own copy. Draws that bind the same guest
+// range with the same bytes share one upload, as the frame's own draws do (guest_copy). The bytes are compared, so a block
+// rewritten between two draws gets its own. LARECOMP_VR_REPLAY_SHARE=0: an upload per draw, as before.
+static VkSpan replay_copy(uint64_t addr, const void *src, uint64_t size) {
+    static struct { uint64_t addr, size, seq; const void *src; VkSpan span; } memo[2048];
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_VR_REPLAY_SHARE"); on = !e || atoi(e) != 0; }
+    if (!on || !g_interp_replaying || g_eye < 0) return vk_transient_copy(src, size, 256);
+    uint64_t seq = vk_pending_seq(), h = (addr * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
+    uint32_t k = (uint32_t)(h ^ (h >> 32)) & 2047;
+    // (src lives as long as its replay, and a replay ends with a submission: another seq)
+    if (memo[k].seq == seq && memo[k].addr == addr && memo[k].size == size && (memo[k].src == src || !memcmp(memo[k].src, src, size))) {
+        share_n[0]++;
+        return memo[k].span;
+    }
+    share_n[1]++;
+    VkSpan s = vk_transient_copy(src, size, 256);
+    memo[k].addr = addr, memo[k].size = size, memo[k].seq = seq, memo[k].src = src, memo[k].span = s;
+    return s;
+}
+
 // Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     static const uint8_t zeros[0x10000];
@@ -4510,7 +4532,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     if (g_interp_log && stage < 2) {  // (frame interpolation: logged / blended copy; compared over the bytes the shader reads)
         uint64_t used = si->cbuf_used[k] && si->cbuf_used[k] < size ? si->cbuf_used[k] : size;
         const void *src = interp_cbuf(stage, k, idx, (const void *)(uintptr_t)r.addr, size, used);
-        if (src != (const void *)(uintptr_t)r.addr) return ubo_span(vk_transient_copy(src, size, 256), size);
+        if (src != (const void *)(uintptr_t)r.addr) return ubo_span(replay_copy(r.addr, src, size), size);
     }
     if (gc_lazy && si->uses_gmem && scan_once) return ubo_span(guest_copy_ex(r.addr, size, true), size);
     if (gc_lazy && si->uses_gmem) gc_scan_pointers((const uint32_t *)(uintptr_t)r.addr, size);
@@ -8293,10 +8315,12 @@ static void seen_frame(uint64_t frame) {
             if (t_log > 0) {
                 double k = 1.0 / (double)sn.frames;
                 LOG("[seen] %llu frames: per frame left out %.1f shadow casters, %.1f eye depth draws, %.1f eye colour draws (%.1f kept in "
-                    "smaller passes); boxes past the fade %.1f, outside both views %.1f, casters whose shadow nobody sees %.1f\n",
+                    "smaller passes); boxes past the fade %.1f, outside both views %.1f, casters whose shadow nobody sees %.1f; before the "
+                    "program lookup: %.1f eye colour draws, %.1f of in-betweens' shared ones; in-betweens' uniform blocks %.1f shared, %.1f copied\n",
                     (unsigned long long)sn.frames, sn.n[0][1] * k, sn.n[1][1] * k, sn.n[2][1] * k, (sn.n[1][0] + sn.n[2][0]) * k,
-                    sn.cls[0] * k, sn.cls[1] * k, sn.cls[2] * k);
+                    sn.cls[0] * k, sn.cls[1] * k, sn.cls[2] * k, early_n[0] * k, early_n[1] * k, share_n[0] * k, share_n[1] * k);
             }
+            memset(early_n, 0, sizeof early_n), memset(share_n, 0, sizeof share_n);
             t_log = now, sn.frames = 0;
             memset(sn.n, 0, sizeof sn.n), memset(sn.cls, 0, sizeof sn.cls);
         }
@@ -8765,6 +8789,71 @@ static bool ring_early(CmdRec *r, bool indexed) {
     }
     return skip;
 }
+// (LARECOMP_VR_COLOR_EARLY=0: off) the same for the eyes' full-size colour pass: a draw no eye sees (class 4, 6) is left out
+// before its program lookup, storage copies and texture checks. ring_route left it out only after those. Its program must
+// have come that way once (ce_note), so that it is built before the draw comes into view, as before. While there is snow
+// every draw goes the long way (snow_cover_check needs the program).
+static struct { uint64_t key, hash; } ce_prog[1024];
+static bool color_early_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_VR_COLOR_EARLY"); on = !e || atoi(e) != 0; }
+    return on;
+}
+static uint64_t ce_key(void) {
+    uint64_t ids[4] = {st.program->stages[0].code_addr, st.program->stages[1].code_addr, st.rt.color[0]->format, key_gen};
+    return hmix(1469598103934665603ull, ids, sizeof ids) | 1;
+}
+static bool ce_target(void) {  // eye 0's full-size scene colour and depth, depth tested, nothing blended
+    NvnTexture *c = st.rt.ncolor ? st.rt.color[0] : NULL, *d = st.rt.depth;
+    return g_eye == 0 && c && d && st.ds[0] && !(st.color_state[0] & 1) && wx_scene_w && c->width == wx_scene_w && d->width == wx_scene_w &&
+           vk_tex_twinned(c) && vk_tex_twinned(d) && !renderer_texture_presented(c);
+}
+static void ce_note(void) {  // (ring_route left this draw out, its program is built)
+    if (!color_early_on() || !ce_target()) return;
+    uint64_t k = ce_key();
+    uint32_t i = (uint32_t)(k ^ k >> 32) & 1023;
+    ce_prog[i].key = k, ce_prog[i].hash = g_cur_fs_hash;
+}
+static bool color_early(CmdRec *r, bool indexed) {
+    if (!color_early_on() || !ce_target() || g_debug_frame || cam_override_logging() || !seen_on()) return false;
+    uint64_t f = renderer_exec_frame(), k = ce_key();
+    if (weather_snow_on() || sc_frame == f) return false;
+    uint32_t i = (uint32_t)(k ^ k >> 32) & 1023;
+    if (ce_prog[i].key != k || vr_diet_wants(ce_prog[i].hash, st.rt.color[0])) return false;
+    int c = ring_class(r, indexed, 2);  // (memoised: ring_route finds the same for a draw that stays)
+    if (c < 4 || !seen_skip(2, 1, c, st.rt.color[0])) return false;
+    if (g_interp_log) interp_draw(interp_key(r, indexed), false);
+    note_depth();
+    // (what the draw leaves behind on the long way: the cameras, the weather's depth, the backdrop seen)
+    extern void widescreen_scene_ubo(const float *u, uint64_t size);
+    extern void widescreen_backdrop_seen(uint64_t hash);
+    Range s5 = st.ubuf[0][5], s1 = st.ubuf[0][1];
+    uint64_t s4 = st.ubuf[0][4].addr ? st.ubuf[0][4].size : 0;
+    bool cam = s5.addr && s5.size == 320, depth = st.rt.depth->width >= 640 && renderer_format_is_depth(st.rt.depth->format);
+    bool level = !cam && depth && (s4 == 912 || s4 == 928) && s1.addr && s1.size == 1024;
+    if (ce_prog[i].hash) widescreen_backdrop_seen(ce_prog[i].hash);
+    if (s5.addr) {
+        widescreen_scene_ubo((const float *)(uintptr_t)s5.addr, s5.size);
+        if (cam_override_active()) cc_latch((const float *)(uintptr_t)s5.addr, s5.addr, s5.size, f);
+    }
+    if (cam) weather_scene_camera((const float *)(uintptr_t)s5.addr, s5.size, f);
+    if (level) weather_scene_vp((const float *)(uintptr_t)s1.addr, f);
+    if ((cam && depth) || level)
+        wx_depth = st.rt.depth, wx_depth_frame = f, wx_zn = st.depth_range[0][0], wx_zf = st.depth_range[0][1], wx_dm1 = nvn_depth_mode() == 0;
+    early_n[0]++;
+    return true;
+}
+// (an in-between) a draw into shared targets, which ib_skip_rt leaves out anyway: before its program lookup. The window's own
+// draws go the long way (the composite and the HUD get other targets there).
+static bool shared_early(CmdRec *r, bool indexed) {
+    if (!g_interp_replaying || g_eye != 0 || !color_early_on() || (st.rt.depth && vk_tex_twinned(st.rt.depth))) return false;
+    for (int i = 0; i < st.rt.ncolor; i++)
+        if (st.rt.color[i] && (st.rt.color[i] == g_hud_win || renderer_texture_presented(st.rt.color[i]))) return false;
+    if (!ib_skip_rt(0)) return false;
+    if (g_interp_log) interp_draw(interp_key(r, indexed), st.rt.ncolor == 0);  // (the cursor steps over it)
+    early_n[1]++;
+    return true;
+}
 // (multiview pass) the program for this draw: the base one when nothing it reads differs per eye, else its multiview
 // variant (ShaderKey.mv: per-view cbufs, both eyes' layers of the twins it samples). Sets g_mv_bits, g_tex_amask and
 // g_mvp. NULL: the variant is still building (the draw is skipped, as any first use).
@@ -9168,6 +9257,8 @@ static void draw_(CmdRec *r, bool indexed) {
     if (!st.program) { SKIP(SK_NO_PROGRAM); return; }
     draw_log(r, indexed);
     if (ring_early(r, indexed)) { SKIP(SK_RING); return; }  // (ring draws: a ring draw in a depth-only pass)
+    if (color_early(r, indexed)) { SKIP(SK_RING); return; }
+    if (shared_early(r, indexed)) return;
     ShaderKey vkey = {0}, fkey = {0};
     vkey.glsl = fkey.glsl = 1;
     vkey.flip_y = fkey.flip_y = nvn_window_origin() == 0;
@@ -9335,7 +9426,7 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     if (g_debug_frame) debug_draw(pr, r, indexed);
     snow_cover_check(r, indexed, pr);  // (the snow on the ground: its stencil marks, the cover after the opaque draws)
-    if (ring_route(r, indexed)) { SKIP(SK_RING); return; }  // (ring draws: a ring draw outside the eyes' colour passes)
+    if (ring_route(r, indexed)) { ce_note(); SKIP(SK_RING); return; }  // (ring draws: a ring draw outside the eyes' colour passes)
     water_note(pr);
     if (ct_on()) ct_draw(pr, "draw");
     if (npclr) pclr_flush_program(pr->vi, pr->fi);  // (LARECOMP_VR_CLEAR_DEFER) a texture it samples gets its clear first
