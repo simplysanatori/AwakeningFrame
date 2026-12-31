@@ -19,7 +19,7 @@
 //                               (a desktop test: then it waits behind the game)
 //   LARECOMP_XR_LATE_ITER       depth reads of the search (2)
 //   LARECOMP_XR_LATE_SHARP=0    plain bilinear reads of the picture instead of the sharper ones (Catmull-Rom)
-//   LARECOMP_XR_LATE_ROUND=<r>  the sharper ones only within r picture heights of where the eye looks (0.3; 0: everywhere)
+//   LARECOMP_XR_LATE_ROUND=<r>  the sharper ones only within r picture heights of where the eye looks (0, the default: everywhere)
 //   LARECOMP_XR_LATE_WAIT=1     a test: each one waited for right away, and how long it took logged
 //   LARECOMP_XR_LATE_SHOW=1     a test: the depth (half of 1 / metres, as grey) instead of the picture
 #include "xr_late.h"
@@ -428,7 +428,7 @@ bool xr_late_images(VkFormat fmt, uint32_t w, uint32_t h, uint32_t hud_w, uint32
     L.iter = e && atoi(e) > 0 ? atoi(e) > 8 ? 8 : atoi(e) : 2;
     e = getenv("LARECOMP_XR_LATE_SHARP");
     L.sharp = !e || atoi(e) != 0;
-    L.round_ = (e = getenv("LARECOMP_XR_LATE_ROUND")) ? (float)atof(e) : 0.3f;
+    L.round_ = (e = getenv("LARECOMP_XR_LATE_ROUND")) ? (float)atof(e) : 0;
     L.show = getenv("LARECOMP_XR_LATE_SHOW") && atoi(getenv("LARECOMP_XR_LATE_SHOW")) != 0;
     L.wait = getenv("LARECOMP_XR_LATE_WAIT") && atoi(getenv("LARECOMP_XR_LATE_WAIT")) != 0;
     for (int p = 0; p < LATE_PAIRS; p++) {

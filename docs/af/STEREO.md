@@ -302,8 +302,8 @@ paused game all get a picture a refresh. What moves in the game still moves at t
   thing, which carry some of its colour, move with it. Where nothing was drawn it is the table's floor.
 - **The move** searches along the head's sideways step for the point that lands on each pixel
   (`LARECOMP_XR_LATE_ITER` reads, 2), then reads the picture with a Catmull-Rom filter (`LARECOMP_XR_LATE_SHARP=0`: the
-  plain bilinear one). With eye tracking the filter is used within 0.3 picture heights of where the eye looks
-  (`LARECOMP_XR_LATE_ROUND=<r>`, 0: everywhere); past that the picture was shaded coarser already. What the head uncovers at the picture's border fades out over a twentieth of its width. What it
+  plain bilinear one). `LARECOMP_XR_LATE_ROUND=<r>` uses the filter only within r picture heights of where the
+  eye looks (0.3 saves about 0.2 ms a refresh on the Steam Frame; not looked at in a headset, so off). What the head uncovers at the picture's border fades out over a twentieth of its width. What it
   uncovers behind a near thing was never drawn: the neighbour's colour stands there, a few pixels wide at 60 FPS.
 - **Everything else** keeps its place. The HUD is a quad layer, copied into a swapchain of its own when a new set comes. The
   re-shown refreshes' redraws and the in-between frames are off while the correction is on: every refresh has a picture
@@ -762,7 +762,7 @@ refreshes) and the phase moves.
 | `LARECOMP_GPU_CLOCK_LOG=<n>`, `LARECOMP_GPU_CLOCK_DIR=<dir>` | the `[gpuclk]` line every n game frames; a test's folder in place of `/sys/class/devfreq` |
 | `LARECOMP_XR_INFLIGHT=<n>` | cap the submissions on the GPU behind the newest (off; above) |
 | `LARECOMP_XR_LATE=0\|1\|force` | the head correction: off, on where the driver gives a queue of high priority (default on the Steam Frame), on with any queue (tests); above |
-| `LARECOMP_XR_LATE_ITER=<n>`, `_SHARP=0`, `_ROUND=<r>`, `_WAIT=1`, `_SHOW=1` | its depth reads (2); the plain bilinear read; how far round the gaze the sharper one is used (0.3 picture heights, 0: everywhere); the time from submission to done in the log (slows the XR thread); the depth instead of the picture |
+| `LARECOMP_XR_LATE_ITER=<n>`, `_SHARP=0`, `_ROUND=<r>`, `_WAIT=1`, `_SHOW=1` | its depth reads (2); the plain bilinear read; how far round the gaze the sharper one is used (picture heights; 0, the default: everywhere); the time from submission to done in the log (slows the XR thread); the depth instead of the picture |
 | `LARECOMP_XR_REPROJ=off\|fresh\|rot\|pos\|follow` | the refreshes that show a set again: as rendered (default), a fresh pose on the same images (a test), or drawn again for their own pose (above; the VR tab's Reprojection row) |
 | `LARECOMP_XR_REPROJ_SKIP=<px>`, `_ITER=<n>`, `_LOG=1` | no images below that much motion (0.25 px); the depth search's reads (3, at most 8); the `[reproj]` line (above) |
 | `LARECOMP_XR_REPROJ_MV=1`, `_RECT=1` | the redraw: both eyes in one multiview pass; only the eye's rendered size drawn, the layer naming that part (both off; above) |
