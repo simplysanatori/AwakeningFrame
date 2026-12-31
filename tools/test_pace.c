@@ -385,6 +385,10 @@ static int vr_ib_held(int holds, int backs, double held_s, double lc, bool end, 
 static void vr_ib_over_hold(double t, int n, Frame *f) { f->cpu = 4.5 + noise(1), f->gpu = (t < 3 ? 11 : 20) + noise(1), f->stall = 0, f->wait = 2, vr_ib(t); }
 static int vr_ib_hold_on(int holds, int backs, double held_s, double lc, bool end, double secs) { return holds == 1 && !backs && end && lc < 6; }
 
+// a step of the world fits 60, two don't: one frame late (a stall every 10 s) and the game's 30 fps mode went on by itself
+static double own30_s;
+static void two_steps_over(double t, int n, Frame *f) { f->cpu = 9.5 + noise(0.5), f->gpu = 12 + noise(0.5), f->stall = n % 600 == 599 ? 20 : 0, f->wait = 0; }
+static int own30_let_go(int holds, int backs, double held_s, double lc, bool end, double secs) { return !holds && own30_s < 1; }
 static int res_released(int holds, int backs, double held_s, double lc, bool end, double secs) {
     return holds == 2 && backs == 2 && !end && lc >= 25 && lc < 28;  // (back at 60 within a few seconds of the change)
 }
@@ -439,6 +443,8 @@ static const Case cases[] = {
      vr_ib_held, 1e3 / 60},
     {"VR 60 fps test at 90 Hz, GPU 20 ms: the pacer's own hold goes on after the in-between frames'", 60, vr_ib_over_hold,
      vr_ib_hold_on, 1e3 / 60},
+    {"VR 120 Hz, the world's step 10 ms, GPU 12 ms, a stall every 10 s: the game's own 30 fps mode doesn't go on", 60, two_steps_over,
+     own30_let_go, 2e3 / 120},
     {"#811: integrated GPU 14.5 ms at 60, held by a level load's tail, reads 23 ms at 30 (clocked down): tries 60, stays",
      40, igpu_downclock, igpu_back},
     {"#811: integrated GPU 19 ms at 60, 26 ms at 30: its tries at 60 fail and back off, ends held", 120,
@@ -448,6 +454,7 @@ static const Case cases[] = {
 };
 
 static int run(const Case *c) {
+    own30_s = 0;
     memset(game_mgr, 0, sizeof game_mgr);
     game_mgr[0x4e3] = 1;  // (the game allows its 30 fps mode)
     pace_test_game_mgr = (uint64_t)(uintptr_t)game_mgr;
@@ -477,7 +484,8 @@ static int run(const Case *c) {
         gpu_total_ns += (uint64_t)(f.gpu * 1e6);
         uint64_t shown = vsync_time(game_vsync_after(ready));  // (the next vsync: waited for idle)
         g_blocked_ns += shown - t_ns;
-        game30 = shown - last_shown > VSYNC_NS + VSYNC_NS / 2;
+        game30 = shown - last_shown > VSYNC_NS + VSYNC_NS / 2 && game_mgr[0x4e3];  // (its most: 0, no 30 fps mode)
+        if (game30) own30_s += (shown - t0) / 1e9;
         t_ns = last_shown = shown;
         vsyncs();
         pace_frame();

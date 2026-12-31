@@ -166,18 +166,48 @@ bool pace_target_30(void) {
 #endif
 }
 
+static uint64_t game_mgr(void) {
+#ifdef PACE_TEST  // (tools/test_pace.c: a simulated game manager)
+    extern uint64_t pace_test_game_mgr;
+    return pace_test_game_mgr;
+#else
+    return *(volatile uint64_t *)(uintptr_t)GA(GAME_MGR);
+#endif
+}
+// The game's own 30 fps mode can go on by itself. One late frame starts it, and it ends when a frame's CPU time is under
+// 13.33 ms - but its frames there step the world twice. Where a step takes 8 ms or more (Surroundings' Full on the Steam
+// Frame: 10, two of them 17), every frame is over that and the game stays at 30, though a frame at 60 fits. So once that
+// has gone on for a few frames, and one step and the GPU both fit, the game gets no extra vsync to choose for one frame
+// (its most, normally 1, is 0). In the VR mode, where the pacer chooses. LARECOMP_PACE_LET_GO=0: not.
+#define OWN30_FRAMES 3
+#define OWN30_CPU_MS 13.5
+static uint64_t own30_mgr;  // the game manager whose most is 0 now
+static unsigned own30_n;
+static void own30_restore(void) {  // (first in each pace_frame: the game has chosen since the last)
+    if (own30_mgr && own30_mgr == game_mgr()) *(volatile uint8_t *)(uintptr_t)(own30_mgr + FW_MIN_EXTRA_VSYNCS + 1) = 1;
+    own30_mgr = 0;
+}
+static void own30_let_go(uint64_t period, double cost, double gpu) {
+    static int on = -1, run;
+    if (on < 0) on = !getenv("LARECOMP_PACE_LET_GO") || atoi(getenv("LARECOMP_PACE_LET_GO")) != 0;
+    double vf = __atomic_load_n(&xr_frame_us, __ATOMIC_RELAXED) / 1000.0;
+    run = period >= 25000000ull ? run + 1 : 0;
+    if (!on || vf <= 0 || run < OWN30_FRAMES || pace_slow || pace_held_30() || cost > OWN30_CPU_MS || gpu > vf * PACE_VR_GPU) return;
+    uint64_t m = game_mgr();
+    volatile uint8_t *most = m ? (volatile uint8_t *)(uintptr_t)(m + FW_MIN_EXTRA_VSYNCS + 1) : NULL;
+    if (!most || *most != 1) return;
+    *most = 0, own30_mgr = m, run = 0;
+    if (++own30_n <= 5 || own30_n % 50 == 0)
+        LOG("[pace] the game stayed in its 30 fps mode by itself (a step %.1f ms, GPU %.1f): back to 60 (%u)\n", cost, gpu, own30_n);
+}
+
 static bool hold_30_now(bool on) {
     if (__atomic_load_n(&xr_lock_fps, __ATOMIC_RELAXED) == 30) on = true;  // (the VR mode's 30/90: held for good)
     if (__atomic_load_n(&xr_ib_hold, __ATOMIC_RELAXED)) on = true;         // (its in-between frames': while they want it)
     static bool held;
     on = on || pace_target_30();  // (the FPS target: held whatever the pacer measures)
     static uint8_t saved;
-#ifdef PACE_TEST  // (tools/test_pace.c: a simulated game manager)
-    extern uint64_t pace_test_game_mgr;
-    uint64_t fw = pace_test_game_mgr;
-#else
-    uint64_t fw = *(volatile uint64_t *)(uintptr_t)GA(GAME_MGR);
-#endif
+    uint64_t fw = game_mgr();
     if (!fw) return held = false;  // (between boots / before the game set up)
     volatile uint8_t *min = (volatile uint8_t *)(uintptr_t)(fw + FW_MIN_EXTRA_VSYNCS), *max = min + 1;
     if (on && *max >= 1) {
@@ -525,6 +555,7 @@ double pace_frame_ms(void) {
 
 void pace_frame(void) {
     spike_test();
+    own30_restore();
     static int on = -1;
     if (on < 0) { const char *e = getenv("LARECOMP_PACE"); on = !e || atoi(e) != 0; }
     static uint64_t last, last_wait;
@@ -652,6 +683,7 @@ void pace_frame(void) {
     cpu_avg = avg = avg ? avg + (cost - avg) * 0.05 : cost;
     if (gpu_ms >= 0) gpu_avg = gpu_avg >= 0 ? gpu_avg + ((gpu_ms < 100 ? gpu_ms : 100) - gpu_avg) * 0.05 : gpu_ms;
     if (!first) hud_note(p, tc, rc, rcpu != 0, gpu_ms);
+    if (on) own30_let_go(p, avg > cost ? avg : cost, gpu_avg);
     static int log = -1;  // LARECOMP_LOG_PACE=1: each frame's period, vsync wait and busy time
     if (log < 0) log = getenv("LARECOMP_LOG_PACE") != NULL;
     if (log) {  // (plus this thread's CPU time per frame and the render thread's: work, independent of waits; and where
