@@ -330,7 +330,7 @@ bool xr_chains_create(uint32_t hud_w, uint32_t hud_h) {
     }
     for (int p = 0; p < (late ? 1 : 2); p++) if (!xr_chain_create(late ? xr_late_hud() : &g_xr.hud[p], "HUD", hud_w, hud_h)) return false;
     if (g_xr.hud[0].count + g_xr.hud[1].count > XR_HUD_IMAGES) { LOG("[xr] HUD swapchains with more than %d images each\n", XR_HUD_IMAGES / 2); return false; }
-    g_xr.pairs = 2;
+    g_xr.pairs = late ? XR_PAIRS : 2;  // (images of ours: nothing to run out of)
     xr_pointer_create();  // (the menu laser's two images; without them the controller still clicks)
     return true;
 }

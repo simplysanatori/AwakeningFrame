@@ -48,6 +48,7 @@ static struct {  // (XR thread; the presenting thread's fields under g_xr.mu)
     // after the one before; the lit refreshes' phase moved (a lead grown by one)
     uint64_t bfi_lit, bfi_dark, bfi_ib, bfi_again, bfi_on, bfi_late, bfi_unlit, bfi_skip, bfi_relit, bfi_stall, bfi_gap[5], bfi_rephase;
     uint64_t late_held;  // (LARECOMP_XR_LATE) finished sets left waiting a refresh, the one shown still being read
+    uint64_t runs[5], drained;  // (the same) sets by how many refreshes they were shown for: 1, 2, 3, 4, more; and those cut short (even_early)
     uint64_t bfi_black;  // dark refreshes shown with the black projection layer (LARECOMP_XR_BFI_DARK=black)
 } st;
 
@@ -163,7 +164,13 @@ float xr_display_hz(void) { return g_xr.display_hz; }
 // once is still held when the next frame's is done, and that one's xr_set_begin waited for it. On the desktop: at a lead of
 // 0 it was submitted 11 ms after its vsync, its in-between just on time; at a lead of 1, 22 ms after it, and the in-between
 // drawn 11 ms after its time, so predicted 11 ms less far ahead than the set's own image (docs/af/STEREO.md)
-static int set_depth(void) { return !xr_late_on() && atomic_load(&g_xr.grid) > 0 && atomic_load(&g_uneven) && !xr_bfi_armed() && xr_pair_third() ? XR_QUEUE : 1; }
+// With the head correction always two. With one, a set's GPU work and the wait for the refresh after it had to fit in one game
+// frame: on the Steam Frame 14 to 16 ms from the submission, so frames came late and the game went to 30 with 4 ms of GPU
+// time to spare. The set's age no longer shows in the head's place, which each refresh brings up to date
+static int set_depth(void) {
+    if (xr_late_on()) return xr_bfi_armed() ? 1 : XR_QUEUE;
+    return atomic_load(&g_xr.grid) > 0 && atomic_load(&g_uneven) && !xr_bfi_armed() && xr_pair_third() ? XR_QUEUE : 1;
+}
 bool xr_set_begin(uint64_t timeout_ns, uint32_t *hud_index) {
     if (!xr_active() || g_xr.in_set) return false;
     int depth = set_depth();
@@ -335,6 +342,26 @@ static bool set_done(const XrSet *p, uint64_t done) {
 // shown meanwhile has its own image for that refresh. The images drawn for its later refreshes are submissions of
 // their own after the set's: released each once its own is done, whether the set is pending or shown. Where two sets may
 // wait (set_depth) and the second's refresh has come too, it is the one shown: the first, late, is passed over.
+//
+// (LARECOMP_XR_LATE) What moves in the game looks even when each set is shown for as many refreshes as the next: two at
+// 120 Hz. So a set that is done sooner waits for its turn, and the one waiting behind it takes up a frame that came late.
+// Both waiting and done for a while: they only make the picture older, and one is shown for a refresh less.
+#define EVEN_FULL 16  // refreshes in a row
+static struct { XrTime at; int full; } even;
+static int even_run(XrTime pdt) { return pdt && even.at ? (int)((double)(pdt - even.at) * g_xr.display_hz / 1e9 + 0.5) : 0; }
+static bool even_early(XrTime pdt, uint64_t done) {  // the oldest set is done: too soon for it?
+    even.full = g_xr.npending > 1 && set_done(&g_xr.pending[1], done) ? even.full + 1 : 0;
+    if (!pdt || !g_xr.shown_any || !even.at || xr_bfi_armed() || even_run(pdt) >= (int)(g_xr.display_hz / 60 + 0.05f)) return false;
+    if (even.full < EVEN_FULL) return true;
+    even.full = 0, st.drained++;
+    return false;
+}
+static void even_shown(XrTime pdt) {
+    int n = even_run(pdt);
+    if (n > 0) st.runs[n < 5 ? n - 1 : 4]++;
+    even.at = pdt;
+}
+
 void xr_release_completed(XrTime pdt) {
     pthread_mutex_lock(&g_xr.mu);
     uint64_t done = vk_completed_seq();
@@ -360,6 +387,7 @@ void xr_release_completed(XrTime pdt) {
             break;
         }
         if (taken && pdt && (early || !p->grid0)) break;  // (one a refresh, but for a set whose own refresh this is)
+        if (xr_late_on() && !taken && even_early(pdt, done)) break;
         if (xr_late_on() && !xr_late_idle(3000000)) { st.late_held++; break; }  // (the set shown is still being read)
         XrSet s = *p;
         xr_chain_release(&g_xr.hud[s.pair]);
@@ -367,6 +395,7 @@ void xr_release_completed(XrTime pdt) {
         // (the redraws of the set shown until now were submitted before this one's own submission: done)
         if (g_xr.shown_any) reshow_release(&g_xr.shown, done, pdt, true);
         if (g_xr.shown_any && bfi.on && !g_xr.shown.bfi_lit) st.bfi_unlit++;
+        if (xr_late_on()) even_shown(pdt);
         g_xr.shown = s;
         g_xr.shown_any = true;
         for (int i = 1; i < g_xr.npending; i++) g_xr.pending[i - 1] = g_xr.pending[i];
@@ -875,6 +904,9 @@ static void end_frame(const XrFrameState *fs, bool new_set) {
 static void log_stats(double secs) {
     view_error_log();
     xr_late_log();
+    if (st.runs[0] + st.runs[1] + st.runs[2] + st.runs[3] + st.runs[4])
+        LOG("[late] game pictures shown for 1, 2, 3, 4 and more refreshes: %llu, %llu, %llu, %llu, %llu (%llu cut short, two were waiting)\n", (unsigned long long)st.runs[0],
+            (unsigned long long)st.runs[1], (unsigned long long)st.runs[2], (unsigned long long)st.runs[3], (unsigned long long)st.runs[4], (unsigned long long)st.drained);
     if (st.late_held) LOG("[late] %llu finished pictures waited a refresh: the one before was still being read\n", (unsigned long long)st.late_held);
     pthread_mutex_lock(&g_xr.mu);
     LOG("[xr] %.0f s: %llu refreshes at %.0f Hz (%llu missed), %llu vsyncs, %llu sets shown (%.1f ms after submission), "

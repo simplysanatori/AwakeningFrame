@@ -53,7 +53,7 @@ void xr_late_no_depth(void) {}
 uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords);  // (runtime/nvn/vulkan/shaders.c)
 #include "../nvn/maxwell/shader.h"  // STAGE_*
 
-enum { LATE_PAIRS = 2, DEPTHS = 3, SLOTS = 3 };
+enum { LATE_PAIRS = XR_PAIRS, DEPTHS = XR_PAIRS + 1, SLOTS = 3 };  // (a depth more: the set being built has one before it has to)
 typedef struct {
     VkImage gimg, img;            // the game's device's, the session's: the same memory
     VkDeviceMemory gmem, mem;
