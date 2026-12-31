@@ -585,6 +585,16 @@ static const char *main_fs =
     "    return;\n"
     "  }\n"
     "  vec2 p = gl_FragCoord.xy / u.sz.xy;\n"
+    // (passthrough, no debug view: fw.y) the void is clear and the rest whole, so neither the backdrop nor the nearness is
+    // read, and a void pixel's colour is not either: what the rest of this shader makes of them, without the way there
+    "  if (u.fw.y > 0.5) {\n"
+    "    vec2 q = qmap(p);\n"
+    "    bool geo = is_geo(dsample(q));\n"
+    "    vec3 c = geo ? colour(q) : vec3((ign(gl_FragCoord.xy, u.fl.w) + ign(gl_FragCoord.xy + 17.0, u.fl.w + 3.0) - 1.0) / 255.0);\n"
+    "    { vec4 pf = u.pf;\n" SCREEN_FILTER_SRC("vec3") "  }\n"
+    "    o = vec4(c, geo ? 1.0 : 0.0);\n"
+    "    return;\n"
+    "  }\n"
     "  int quad = 3;\n"
     "  if (abs(u.mi.z - 9.0) < 0.5) { quad = int(p.x * 2.0) + 2 * int(p.y * 2.0); p = fract(p * 2.0); }\n"  // (debug 9: 2x2 mosaic)
     "  vec2 q = qmap(p);\n"
@@ -1222,8 +1232,15 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
     vk_full_barrier(cb);  // (the scene and the eye output)
     static int bench = -1;  // (LARECOMP_VR_EDGE_BENCH: 1 no backdrop colours, 2 no mask, 4 no main pass: timing only)
     if (bench < 0) bench = getenv("LARECOMP_VR_EDGE_BENCH") ? atoi(getenv("LARECOMP_VR_EDGE_BENCH")) : 0;
-    bool fade = mode == EDGE_FADE || smooth_only;  // (fade: the main pass alone, no backdrop colours or mask)
-    if (in->eye == 0 && !(bench & 1) && !fade) {
+    // LARECOMP_VR_PASS_LEAN=0: passthrough makes the backdrop colours and the mask too, as before. Nothing of them shows in
+    // it: its alpha is the depth's alone, its colour the eye's (they are for fog and gradient, and the debug views)
+    static int lean = -1;
+    if (lean < 0) lean = !getenv("LARECOMP_VR_PASS_LEAN") || atoi(getenv("LARECOMP_VR_PASS_LEAN")) != 0;
+    bool pass_lean = lean && mode == EDGE_PASSTHROUGH && cfg.debug == 0;
+    u.fw[1] = pass_lean;
+    bool fade = mode == EDGE_FADE || smooth_only;
+    bool alone = fade || pass_lean;  // (the main pass alone, no backdrop colours or mask)
+    if (in->eye == 0 && !(bench & 1) && !alone) {
         VkDescriptorSet set = make_set(&u, in->depth, in->color, g.mask[0].view, g.tint[prev].view);
         begin(cb, g.tint[cur].view, VK_IMAGE_LAYOUT_GENERAL, 2, 1);
         fullscreen(cb, g.pipe[P_TINT], set);
@@ -1234,7 +1251,7 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
     // the coverage of geometry, blurred
     float fl3 = u.fl[3];
     VkDescriptorSet set;
-    if (!(bench & 2) && !fade) {
+    if (!(bench & 2) && !alone) {
     set = make_set(&u, in->depth, in->color, g.mask[1].view, g.tint[cur].view);
     begin(cb, g.mask[0].view, VK_IMAGE_LAYOUT_GENERAL, mw, mh);
     fullscreen(cb, g.pipe[P_COV], set);

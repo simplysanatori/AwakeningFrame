@@ -228,6 +228,7 @@ Other variables:
 | `LARECOMP_VR_EDGE_INDOORS=1` | run in interiors and dungeons too (default: the overworld only) |
 | `LARECOMP_VR_EDGE_DEBUG=<n>` | 1 depth, 2 nearness to the void, 3 rect / fog / edge, 4 elevation, 5 backdrop, 8 before / after split (left half untreated), 9 2x2 mosaic, 10 untreated eye inside a box (x .55-.95, y .5-.9), treated outside, one frame, 11 the pass's change x8 (white where it changed a pixel) |
 | `LARECOMP_VR_EDGE_DEPTH=quarter` | read the game's quarter-size depth copy instead of the scene's own (comparison; above) |
+| `LARECOMP_VR_PASS_LEAN=0` | passthrough: the tint and mask passes drawn as before. Its picture uses neither (its alpha is the depth's, its colour the eye's), so without this they are left out |
 | `LARECOMP_VR_EDGE_BENCH=<mask>` | timing only: 1 no tint pass, 2 no mask passes, 4 no main pass |
 
 ## Cost
