@@ -134,7 +134,14 @@ extern "C" void menu_xr_pointer(bool on, float x, float y, bool down, float whee
         QEvent q = {}; q.kind = QEvent::MOUSE_POS; q.x = q.y = -FLT_MAX; push(q);
     }
     if (down != was_down) { QEvent q = {}; q.kind = QEvent::MOUSE_BUTTON; q.button = 0; q.down = down; push(q); }
-    if (wheel != 0) { QEvent q = {}; q.kind = QEvent::WHEEL; q.x = 0; q.y = wheel; push(q); }
+    // (a row at a time, as the right stick without the laser: option_rows.mm stick_scroll. ImGui takes 5 font sizes a notch)
+    static float left;
+    const float row = 1.9f / 5;
+    left = wheel == 0 || left * wheel < 0 ? wheel : left + wheel;
+    if (fabsf(left) >= row) {
+        QEvent q = {}; q.kind = QEvent::WHEEL; q.x = 0; q.y = truncf(left / row) * row; push(q);
+        left -= q.y;
+    }
     was_on = on, was_down = down;
     g_xr_pointing = on;
 }

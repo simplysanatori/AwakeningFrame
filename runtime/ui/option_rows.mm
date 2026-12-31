@@ -24,6 +24,9 @@ extern "C" {
 #include "osk.h"
 #include "plastic.h"
 
+extern "C" bool xr_wanted(void) __attribute__((weak));  // (runtime/xr: VR builds only)
+static bool menu_on_panel(void) { return xr_wanted && xr_wanted(); }
+
 static float g_scale = 1;
 static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's hovered / selected row, and the last shown
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
@@ -629,6 +632,13 @@ static void stick_scroll(void) {
     float t = fminf((a - dead) / (1 - dead), 1.0f);
     float speed = ImGui::GetFontSize() * (2.0f + 26.0f * t * t);  // (pixels a second: a slow crawl to a quick run)
     float dy = speed * ImGui::GetIO().DeltaTime * (v > 0 ? 1 : -1);
+    if (menu_on_panel()) {  // (VR) a row at a time: each picture of the menu is there for two refreshes, and text that
+        static float left;  // glides doubles for an eye that follows it
+        float row = floorf(ImGui::GetFontSize() * g_row_h);
+        if (left * dy < 0) left = 0;
+        left += dy;
+        dy = truncf(left / row) * row, left -= dy;
+    }
     ImGui::SetScrollY(w, ImClamp(w->Scroll.y + dy, 0.0f, w->ScrollMax.y));
     g_stick_used = true;
 }

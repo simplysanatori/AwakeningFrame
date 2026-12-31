@@ -4,16 +4,17 @@
 
 On the Frame:
 
-- The picture no longer doubles when you move your head. Every refresh is shown from where your head is. This is the **Reprojection** row, **Full** by default.
+- The picture no longer doubles when you move your head. Every refresh is shown from where your head is. It needs **Reprojection** in the **VR** tab on **Full**, the default. You may want **Anti-aliasing** on **SMAA** too.
 - The game goes back to 60 FPS after a slow moment instead of staying at 30.
 
 VR:
 
-- **Fade Distance**, under **Table Edge**: how far out the world fades to black.
-- **Surroundings**: **Full** loads more of the island. **Low Quality** and **Full** draw as far as the game can at full speed.
+- **Fade Distance**, under **Table Edge**: how far out the world fades to black, 25% to 120%.
+- **Surroundings**: **Low Quality** and **Full** can show more of the island, as far as the game can draw at full speed.
 - **Table Edge**, **Fade** is round and ends the world evenly on every side.
 - No glow and no dark stripes past the drawn world with **Surroundings** on.
 - Menus, hearts and text stay sharp when the eye resolution drops.
+- The menus scroll a row at a time.
 
 PC VR:
 

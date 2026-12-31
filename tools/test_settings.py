@@ -118,9 +118,9 @@ with tempfile.TemporaryDirectory() as directory:
     count += 1
     # VR tab's Turning, Table Edge, Foveation and Dynamic Resolution: the defaults (smooth, off, high, on: foveation and
     # dynamic resolution are passed on always, for the code's own defaults are medium and off); a saved choice; the new
-    # Table Edge Fade's distance: percent, 0 / no key: not set; a value out of any range is held to 50..400
+    # Table Edge Fade's distance: percent, 0 / no key: not set; a value out of any range is held to 25..400
     for lines, saved in [([], 'vr_fade_distance = 0'), (['vr_fade_distance = 140'], 'vr_fade_distance = 140'),
-                         (['vr_fade_distance = 5'], 'vr_fade_distance = 50'), (['vr_fade_distance = 9999'], 'vr_fade_distance = 400'),
+                         (['vr_fade_distance = 5'], 'vr_fade_distance = 25'), (['vr_fade_distance = 9999'], 'vr_fade_distance = 400'),
                          (['vr_fade_distance = -20'], 'vr_fade_distance = 0')]:
         ini.write_text(''.join(x + '\n' for x in lines))
         env = {k: v for k, v in os.environ.items() if k not in ('LARECOMP_XR_FPS', 'LARECOMP_XR_HZ')}

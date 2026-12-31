@@ -212,15 +212,15 @@ static float *room_boxes(void) {  // the table in guest memory, NULL when it is 
     return ok ? t : NULL;
 }
 
-// More rooms for the Surroundings' Full (docs/af/SCENE.md): 9 x 9 at the most where the game has 7 x 7, both boxes a room
-// larger on every side. The first grows from the game's own in steps, each once every room asked for is loaded: a room
-// that is being loaded can't be dropped again, so asking for all of them at once would leave the near ones waiting behind
+// More rooms for the Surroundings' Full and for a fade past what the game's own rooms show (docs/af/SCENE.md): 11 x 11 at the
+// most where the game has 7 x 7, both boxes two rooms larger on every side. The first grows from the game's own in steps, each
+// once every room asked for is loaded: a room that is being loaded can't be dropped again, so asking for all of them at once would leave the near ones waiting behind
 // the far ones (a level load, a warp, a slow disk). It starts over from the game's own box after a level load and when
 // loading falls behind. Full draws as far as rooms are really loaded about the table, far_reach at the most and never less
 // than it did over the game's own rooms. Other modes and the flat game keep the game's boxes.
 // LARECOMP_STREAM_ROOMS=0: the game's 7 x 7 and Full as it was; <n>[,<reach>]: n rooms each way from Link's (3: the game's,
-// 4: 9 x 9), and how far Full draws at the most, units.
-#define FAR_ROOMS 4
+// 5: 11 x 11), and how far Full draws at the most, units.
+#define FAR_ROOMS 5
 #define FAR_STEPS 4
 #define FAR_BEHIND 14      // rooms still loading: back to the game's own box
 #define FAR_GAP 8          // ticks without a pass over the rooms: a level load, or a pause
@@ -301,20 +301,20 @@ static float rooms_loaded(void) {
 // The edge of the world must not go in and out all the time: each time out that had to be taken back within FIT_SOON doubles the
 // wait for the next, up to a minute, until a place with time to spare. LARECOMP_STREAM_FIT=0: not limited.
 #define FIT_LEAST 24.0f
-#define FIT_OUT 0.78  // of the frame's time
-#define FIT_IN 0.84
+#define FIT_OUT 0.84  // of the frame's time
+#define FIT_IN 0.90
 #define FIT_UNIT_MS 0.2
-#define FIT_CPU 1.3
+#define FIT_CPU 1.4
 #define FIT_LIGHT 0.65
 #define FIT_WAIT_NS 4000000000ull
 #define FIT_SOON_NS 10000000000ull
-static float fit_reach(float now_at) {
+static float fit_reach(float now_at, float most) {  // (most: as far as anything asks for)
     extern double gpu_clock_scale(void);
     static int on = -1;
     static float r = SCENE_REACH_STOCK, said = SCENE_REACH_STOCK;
     static uint64_t at, wait, out_at, pause = FIT_WAIT_NS;
     if (on < 0) on = !getenv("LARECOMP_STREAM_FIT") || atoi(getenv("LARECOMP_STREAM_FIT")) != 0;
-    if (!on) return far_reach;
+    if (!on) return most;
     uint64_t now = plat_now_ns();
     if (!g_pass.ran || now - at < 500000000ull) return r;
     at = now;
@@ -325,10 +325,10 @@ static float fit_reach(float now_at) {
         if (out_at && now - out_at < FIT_SOON_NS && pause < 60000000000ull) pause *= 2;
         out_at = 0, wait = now + pause;
         r = fminf(r, vr_cull_far_reach()) - (float)fmin(fmax(units, 1), gpu < cpu * FIT_CPU ? 2 : 6);  // (the CPU's follows the rooms, later)
-    } else if (load < FIT_OUT && now > wait && !g_pass.waiting && now_at > r - 0.5f && r < far_reach) {
+    } else if (load < FIT_OUT && now > wait && !g_pass.waiting && now_at > r - 0.5f && r < most) {
         r += (float)fmin(units, 1.5), out_at = now;
     }
-    r = fmaxf(fminf(r, far_reach), FIT_LEAST);
+    r = fmaxf(fminf(r, most), FIT_LEAST);
     if (fabsf(r - said) >= 3) LOG("[scene] the frame has time for %.0f units (GPU %.1f ms, CPU %.1f of %.1f)\n", said = r, gpu, cpu, ms);
     return r;
 }
@@ -348,8 +348,11 @@ static void rooms_apply(void) {
     float *t = room_boxes();
     if (!t || !on) return;
     extern int game_level_overworld(void);
-    bool full = vr_scene_mode() == VR_SCENE_FULL, fits = vr_cull_far_reach() > 0 && game_level_overworld() == 1, far_ = full && fits;
-    float fit = fits ? fit_reach(reach) : SCENE_REACH_STOCK;
+    // (with Table Edge on Fade nothing past the fade is wanted, however far Full could go)
+    bool full = vr_scene_mode() == VR_SCENE_FULL, fits = vr_cull_far_reach() > 0 && game_level_overworld() == 1;
+    float fade = vr_cull_fade_wanted(), most = fmaxf(fade > 0 ? fminf(fade, far_reach) : full ? far_reach : 0, SCENE_REACH_STOCK);
+    bool far_ = fits && most > SCENE_REACH_STOCK;
+    float fit = fits ? fit_reach(reach, most) : SCENE_REACH_STOCK;
     int top = far_ && fit > SCENE_REACH_STOCK ? (int)ceilf((fit - SCENE_REACH_STOCK) / fmaxf(far_reach - SCENE_REACH_STOCK, 1) * FAR_STEPS) : 0;
     // (a level load's first pass finds no rooms; after a pause they are all still there)
     if (!far_ || (g_pass.ran && gap > FAR_GAP && g_pass.had <= 49)) step = 0, wide = false;
@@ -362,7 +365,8 @@ static void rooms_apply(void) {
     memcpy(want, box_stock[FIELD_ROW], sizeof want);
     for (int i = 0; i < 4; i++) {
         float more = 2.0f * (far_rooms - 3) * (i & 1 ? 12 : 15);
-        want[i] += i < 2 ? k * more : wide && gap <= FAR_GAP ? more : 0;
+        // (the second box, what stays loaded, by what there is time for too: 120 rooms cost the game's step a third more)
+        want[i] += i < 2 ? k * more : wide && gap <= FAR_GAP ? (float)top / FAR_STEPS * more : 0;
     }
     if (memcmp(t + 4 * FIELD_ROW, want, sizeof want)) memcpy(t + 4 * FIELD_ROW, want, sizeof want);
     far_wide = far_ && gap <= FAR_GAP;
@@ -370,7 +374,7 @@ static void rooms_apply(void) {
     float to = step ? fmaxf(fminf(rooms_loaded(), far_reach), SCENE_REACH_STOCK) : SCENE_REACH_STOCK, by = 12.0f / 30.0f;
     if (!fits) reach = to;
     else if (g_pass.ran) reach = fminf(reach, to), to = fminf(to, fit), reach = to < reach ? fmaxf(to, reach - by) : fminf(to, reach + by);
-    vr_scene_set_far(reach, full ? far_reach : SCENE_REACH_STOCK);
+    vr_scene_set_far(reach, far_reach);
 }
 
 // A room the culling frustum touches: the game's callback sets the "in view" byte of its info (x1 points at it). With Full

@@ -138,8 +138,8 @@ static float surroundings_table(int m) {  // the table culling's reach the Surro
 }
 static float wanted_table(int m) {  // and with the fade's. Backdrop draws past the table itself: nothing to add
     bool can = table_follows() && m != VR_SCENE_BACKDROP && (m == VR_SCENE_OFF || C.far_);
-    float want = atomic_load(&g_fade_want);  // (up to VR_FADE_NORMAL the footprint has it: no reach, no ring draws)
-    return fminf(fmaxf(surroundings_table(m), can && want > VR_FADE_NORMAL ? want : 0.0f), atomic_load(&g_most_now));
+    float want = atomic_load(&g_fade_want);  // (up to VR_FADE_TABLE the footprint has it: no reach, no ring draws)
+    return fminf(fmaxf(surroundings_table(m), can && want > VR_FADE_TABLE ? want : 0.0f), atomic_load(&g_most_now));
 }
 static void scene_params(bool wide) {  // the box, tangent cap and ring margin: wide (Low, Full, Backdrop capturing) or not
     float r = C.rooms;
@@ -168,6 +168,11 @@ float vr_cull_fade_max(void) {
     if (!C.init) init();
     return atomic_load(&g_scene) == VR_SCENE_BACKDROP ? box_reach() : C.reach[1];
 }
+float vr_cull_fade_unset(void) {
+    if (!C.init) init();
+    return surroundings_table(atomic_load(&g_scene)) > 0 ? VR_FADE_NORMAL : 0.0f;
+}
+float vr_cull_fade_wanted(void) { return C.init ? atomic_load(&g_fade_want) : 0.0f; }
 float vr_cull_fade_reach(float want, bool *follows) {
     if (!C.init) init();
     int m = atomic_load(&g_scene);

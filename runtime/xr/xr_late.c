@@ -19,9 +19,11 @@
 //                               (a desktop test: then it waits behind the game)
 //   LARECOMP_XR_LATE_ITER       depth reads of the search (2)
 //   LARECOMP_XR_LATE_SHARP=0    plain bilinear reads of the picture instead of the sharper ones (Catmull-Rom)
+//   LARECOMP_XR_LATE_ROUND=<r>  the sharper ones only within r picture heights of where the eye looks (0.3; 0: everywhere)
 //   LARECOMP_XR_LATE_WAIT=1     a test: each one waited for right away, and how long it took logged
 //   LARECOMP_XR_LATE_SHOW=1     a test: the depth (half of 1 / metres, as grey) instead of the picture
 #include "xr_late.h"
+#include "xr_input.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -84,6 +86,7 @@ static struct {
     uint32_t next;
     int iter;
     bool sharp, wait, show;
+    float round_;  // (LARECOMP_XR_LATE_ROUND)
     uint64_t hud_serial, eye_serial;  // the sets whose HUD / pictures were taken over (XrSet.serial)
     bool have;
     XrView at[2];
@@ -299,6 +302,7 @@ static const char *fs_src =
     "  vec4 ts;    // the source's fov: tan left, right, up, down\n"
     "  vec4 tt;    // the shown one's\n"
     "  vec4 m;     // the size drawn (x y), depth reads, layer + 2 when sharp\n"
+    "  vec4 g;     // where the eye looks (x y, 0..1), the sharp reads' radius round it squared (in heights)\n"
     "} u;\n"
     "layout(set = 0, binding = 0) uniform sampler2DArray src;\n"
     "layout(set = 1, binding = 0) uniform sampler2DArray dep;\n"
@@ -321,7 +325,8 @@ static const char *fs_src =
     "void main() {\n"
     "  bool fine = u.m.w > 1.5;\n"
     "  float layer = fine ? u.m.w - 2.0 : u.m.w;\n"
-    "  vec2 p = gl_FragCoord.xy / u.m.xy;\n"
+    "  vec2 p = gl_FragCoord.xy / u.m.xy, gd = (p - u.g.xy) * vec2(u.m.x / u.m.y, 1.0);\n"
+    "  fine = fine && dot(gd, gd) < u.g.z;\n"
     "  vec3 r = ray_at(p, u.tt);\n"
     "  vec2 ps = pos_of(u.r[0].xyz * r.x + u.r[1].xyz * r.y + u.r[2].xyz * r.z, u.ts);\n"
     "  for (int i = 0; i < int(u.m.z); i++) {\n"
@@ -332,7 +337,7 @@ static const char *fs_src =
     "  vec2 past = max(abs(ps - 0.5) - 0.5, vec2(0.0));\n"
     "  o = (fine ? sharp(ps, layer) : textureLod(src, vec3(ps, layer), 0.0)) * (1.0 - clamp(max(past.x, past.y) * 20.0, 0.0, 1.0));\n"
     "}\n";
-typedef struct { float r[3][4], ts[4], tt[4], m[4]; } Push;
+typedef struct { float r[3][4], ts[4], tt[4], m[4], g[4]; } Push;
 
 static VkShaderModule module(const char *src, int stage, const char *name) {
     size_t n = 0;
@@ -423,6 +428,7 @@ bool xr_late_images(VkFormat fmt, uint32_t w, uint32_t h, uint32_t hud_w, uint32
     L.iter = e && atoi(e) > 0 ? atoi(e) > 8 ? 8 : atoi(e) : 2;
     e = getenv("LARECOMP_XR_LATE_SHARP");
     L.sharp = !e || atoi(e) != 0;
+    L.round_ = (e = getenv("LARECOMP_XR_LATE_ROUND")) ? (float)atof(e) : 0.3f;
     L.show = getenv("LARECOMP_XR_LATE_SHOW") && atoi(getenv("LARECOMP_XR_LATE_SHOW")) != 0;
     L.wait = getenv("LARECOMP_XR_LATE_WAIT") && atoi(getenv("LARECOMP_XR_LATE_WAIT")) != 0;
     for (int p = 0; p < LATE_PAIRS; p++) {
@@ -536,6 +542,23 @@ static void push_of(const XrView *from, const XrView *to, Push *u, float *deg, f
     *mm = 1000 * sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
 }
 
+// Where the eye looks in the picture being drawn: past it the picture itself was drawn coarser (foveation.c), so plain reads
+// do. No gaze: sharp everywhere.
+static void gaze_of(const XrView *v, XrSpace space, XrTime at, Push *u) {
+    float g[3], t[9];
+    u->g[0] = u->g[1] = 0.5f, u->g[2] = 100, u->g[3] = 0;
+    static float mock[2];
+    static int mocked = -1;  // (foveation.c's LARECOMP_VR_GAZE_MOCK=tx,ty)
+    if (mocked < 0) mocked = getenv("LARECOMP_VR_GAZE_MOCK") && sscanf(getenv("LARECOMP_VR_GAZE_MOCK"), "%f,%f", &mock[0], &mock[1]) == 2;
+    if (!(L.round_ > 0)) return;
+    turn(&v->pose.orientation, t);
+    if (mocked) for (int r = 0; r < 3; r++) g[r] = t[3 * r] * mock[0] + t[3 * r + 1] * mock[1] - t[3 * r + 2];
+    else if (!g_xr.has_gaze || !xr_input_gaze(space, at, g)) return;
+    float x = t[0] * g[0] + t[3] * g[1] + t[6] * g[2], y = t[1] * g[0] + t[4] * g[1] + t[7] * g[2], z = t[2] * g[0] + t[5] * g[1] + t[8] * g[2];
+    if (z > -0.1f) return;
+    u->g[0] = (x / -z - u->tt[0]) / (u->tt[1] - u->tt[0]), u->g[1] = (u->tt[2] - y / -z) / (u->tt[2] - u->tt[3]), u->g[2] = L.round_ * L.round_;
+}
+
 static void barrier(VkCommandBuffer cb, VkImage img, uint32_t layers, VkImageLayout from, VkImageLayout to, bool taken) {
     VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                .srcAccessMask = taken ? 0 : VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -599,6 +622,7 @@ bool xr_late_draw(const XrSet *s, bool eyes, XrTime t, XrView at[2], XrSpace *sp
         for (int e = 0; e < 2; e++) {
             Push u;
             push_of(&s->views[e], &now[e], &u, &deg, &mm);
+            gaze_of(&now[e], s->space, t, &u);
             u.m[0] = (float)L.w, u.m[1] = (float)L.h, u.m[2] = s->depth && mode >= XR_REPROJ_POS ? (float)L.iter : 0, u.m[2] = L.show ? -1 : u.m[2], u.m[3] = (float)(e + (L.sharp ? 2 : 0));
             VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = ne == 1 ? L.out[0].eye_view[ie[0]][e] : L.out[e].view[ie[e]],
                                             .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};

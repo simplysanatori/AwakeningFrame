@@ -86,18 +86,19 @@ everywhere: the overworld, interiors, dungeons, side views.
   anchor plus 1.5 units: the whole room stays clear and the fade only takes what lies past it (the next rooms, the
   backdrop glow). No fit there.
 - With the VR tab's Surroundings on Low Quality or Full (`SCENE.md`) the fade reaches as far as they draw, in the fitted
-  fade's shape: clear to 60% of the reach, black at it (17 and 28 units, 20 and 34). The culling and the executor leave
-  out what lies past it. Until 2026-12-23, and with `LARECOMP_VR_SCENE_FAR=0`, it was clear to 18 and black past 30.
-- **Fade Distance** (the VR tab's row under Table Edge, `vr_fade_distance`): percent of 21.8 units (`VR_FADE_NORMAL`,
-  vr_cull.h), the fade's black distance with Surroundings off. Not set (0, the default), everything above holds and the row
-  shows where the fade is (100%, with Surroundings 130% or the farthest). Set, the Surroundings no longer move the fade:
+  fade's shape: clear to 60% of the distance, black at it (26 and 44 units, nearer while the frame has no time for it:
+  `STREAM.md`). The culling and the executor leave out what lies past it. Until 2026-12-23, and with `LARECOMP_VR_SCENE_FAR=0`, it was clear to 18 and black past 30.
+- **Fade Distance** (the VR tab's row under Table Edge, `vr_fade_distance`): percent of 44 units (`VR_FADE_NORMAL`,
+  vr_cull.h), 25% up to Full's reach (120%). Not set (0, the default), everything above holds and the row shows where the
+  fade is: 100% with Surroundings on Low Quality or Full, 50% with them off (the table's footprint, 21.8 units,
+  `VR_FADE_TABLE`), 65% on Backdrop (its box). Set, the Surroundings no longer move the fade:
   - outdoors black at the distance and clear to 60% of it, about the table's centre (with no reach to draw to, fitted
     inside the drawn floor as above, the distance as its cap);
   - past 21.8 the table's culling camera reaches that far (`vr_cull_fade_reach`), as for Surroundings: what lies past the
     footprint is ring draws. Up to Full's reach (on Backdrop, which draws past the table itself, its box). With
     `LARECOMP_VR_CULL=camera` it can't follow: the circle is fitted as above, with the distance as its cap;
   - nearer, the culling is cut to the circle as before;
-  - indoors the circle shrinks by the same factor, still clear to the room's farthest corner. It never grows past
+  - under 21.8 units the circle indoors shrinks by the same factor, still clear to the room's farthest corner. It never grows past
     what it is when the slider is not set: only the footprint is drawn there, and the next rooms would end in a straight lit line.
   `LARECOMP_VR_EDGE_BLACK` greys the row out and works as before.
 - **The world's own end is rounded off too.** The overworld is 240 x 192 units and nothing is drawn past it, so by its

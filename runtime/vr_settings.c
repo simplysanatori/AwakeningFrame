@@ -59,7 +59,8 @@ extern void edge_set_mode(int mode) WEAK;                 // VRS_EDGE_*: edge.c 
 extern void vr_scene_set_mode(int mode) WEAK;             // VRS_SCENE_*: nvn/vr_cull.c (the culling box and ring draws, read per frame)
 extern void edge_set_fade_distance(int pct) WEAK;         // Table Edge Fade's distance: edge.c (read per eye)
 extern float vr_cull_surroundings_reach(void) WEAK;       // nvn/vr_cull.c: the Surroundings' reach and the fade's limit,
-extern float vr_cull_fade_max(void) WEAK;                 // units (without the culling: Surroundings off, up to 100%)
+extern float vr_cull_fade_max(void) WEAK;                 // units (without the culling: Surroundings off, up to 100%), and
+extern float vr_cull_fade_unset(void) WEAK;               // the distance of a row that isn't set
 extern void fov_set_level(int level) WEAK;                // VRS_FOV_*: foveation.c
 extern void diet_set_dynres(int on) WEAK;                 // the dynamic eye resolution (output_scale.c)
 extern void xr_input_set_layout(int comfort) WEAK;        // xr_input.c S.comfort (VRS_LAYOUT_COMFORT: 1)
@@ -219,8 +220,9 @@ int vr_fade_max_pct(void) {
     return (int)(m / VR_FADE_NORMAL * 100.0f / VRS_FADE_STEP + 0.01f) * VRS_FADE_STEP;
 }
 int vr_fade_default_pct(void) {
-    float r = vr_cull_surroundings_reach ? vr_cull_surroundings_reach() : 0.0f;
-    if (!(r > 0)) return 100;
+    if (vr_cull_fade_unset && vr_cull_fade_unset() > 0) return clampi(100, VRS_FADE_MIN, vr_fade_max_pct());
+    float r = vr_cull_surroundings_reach ? vr_cull_surroundings_reach() : 0.0f;  // (Backdrop: its box)
+    if (!(r > 0)) r = VR_FADE_TABLE;
     return clampi((int)lroundf(r / VR_FADE_NORMAL * 100.0f / VRS_FADE_STEP) * VRS_FADE_STEP, VRS_FADE_MIN, vr_fade_max_pct());
 }
 

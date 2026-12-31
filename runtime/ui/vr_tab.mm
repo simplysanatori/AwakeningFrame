@@ -123,7 +123,7 @@ extern "C" void vr_tab_draw(float scale) {
         if (vr_opt_overridden(VRO_FADE)) opt_disable_next();
         else if (!fade) opt_disable_next(), opt_needs_next("Table Edge", "Fade");
         if (opt_int("Fade Distance", &pct, VRS_FADE_MIN, max, VRS_FADE_STEP, def, "%d%%",
-                    desc(VRO_FADE, "How far out the world fades to black."))) {
+                    desc(VRO_FADE, "How far out the world fades to black, as far as the game can draw at full speed."))) {
             v.fade_distance = pct == def ? 0 : pct;  // (back on the default: not set, the fade as it is)
             changed(VRO_FADE);
         }

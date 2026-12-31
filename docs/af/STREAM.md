@@ -77,7 +77,7 @@ rectangle about the table's centre along the game camera's ground axes.
   pass's camera (within a frame's movement) is replaced. A reflection's keeps its own.
 - The fitted tangents of the game camera's frustum are still made and still widen the game camera's own projection, as
   before; nothing is culled with them.
-- The Surroundings' Low Quality and Full use this camera too, over a square of 28 or 34 to 42 units about the table's centre
+- The Surroundings' Low Quality and Full use this camera too, over a square of 28 or 34 to 54 units about the table's centre
   (`SCENE.md`).
 - `LARECOMP_VR_CULL=camera` is the fit before this (the game camera's frustum on the stock screen's footprint). The
   box about the table (`LARECOMP_VR_CULL_EXTENT`, Backdrop's capture frames, Low and Full with `LARECOMP_VR_SCENE_FAR=0`)
@@ -284,26 +284,28 @@ The shared and pre-pass rows get none, and the pre-pass is back to 139 draws, 1.
 Safe teleport spots on the Field (no pit or water): (38.25, 128.25) room 11C, (69.75, 126.8) room 11E,
 (96.75, 108.75) room 10G.
 
-## More rooms for the Surroundings' Full (`runtime/hle/stream.c`)
+## More rooms for the Surroundings (`runtime/hle/stream.c`)
 
-With Full on the overworld the runtime writes larger boxes into that table: made 105 x 84, kept 120 x 96, at most 81 rooms
-(9 x 9). Every other mode, level and the flat game have the game's own. `LARECOMP_STREAM_ROOMS=0` is the switch back: the
+With Full on the overworld, or Table Edge on Fade with a distance past 34 units, the runtime writes larger boxes into that
+table: made up to 135 x 108 (11 x 11 rooms), kept up to 150 x 120, both only as large as the reach the frame has time for
+needs. Every other mode, level and the flat game have the game's own. `LARECOMP_STREAM_ROOMS=0` is the switch back: the
 game's 7 x 7 and Full's 34 units.
 
 - The first box grows in four steps, each once every room asked for is loaded, and starts over after a level load or when
   more than 14 rooms are waiting. A level load itself still takes the game's 49 rooms.
 - Outside a level load the game moves one loading room on per frame (the count at `0x7000852d4c`). Three more move on
-  with it while Full has its larger boxes (`LARECOMP_STREAM_MORE=<n>`).
-- Full's reach follows what is loaded about the table's centre, 42 units at the most, and the frame's time.
-- **The frame's time** (`fit_reach`) limits Low, Full and a set Fade Distance alike. Under 78% of a game frame, by the GPU's
-  or 1.3 times the CPU's average, the reach goes out; over 84% it comes in, down to 24 units. A step out that had to be
+  with it while the boxes are larger (`LARECOMP_STREAM_MORE=<n>`).
+- The reach follows what is loaded about the table's centre, 54 units at the most, and the frame's time. With Table Edge on
+  Fade nothing is loaded or drawn past the fade (44 units at 100%).
+- **The frame's time** (`fit_reach`) limits Low, Full and a set Fade Distance alike. Under 84% of a game frame, by the GPU's
+  or 1.4 times the CPU's average, the reach goes out; over 90% it comes in, down to 24 units. A step out that had to be
   taken back within 10 s doubles the wait for the next, up to a minute. `LARECOMP_STREAM_FIT=0`: not limited.
 - **The extra rooms stay asleep.** The game is told "in view" only for the rooms a reach of 34 units would show
   (`vr_cull_room_awake`), so the same rooms are awake and set up anew as before. The game loads a room as a whole, so the
   extra rooms' `.leb` files are read too.
 - **A sleeping room draws nothing, its ground included:** putting a room to sleep clears bit 1 of the flags at +64 of each
   of its actors (`0x7000fb3220`, called through `0x7000fafd20` for the room's group), and the ground is an actor as well
-  (`MapStatic`, type 0x185). So the scenery of sleeping rooms keeps that bit while Full has its larger boxes: ground, trees,
+  (`MapStatic`, type 0x185). So the scenery of sleeping rooms keeps that bit while the boxes are larger: ground, trees,
   grass, rocks, signs, graves (`actor_scenery`). Enemies, people, items and triggers sleep. `LARECOMP_STREAM_SCENERY=1`
   leaves the scenery asleep too.
 
@@ -316,7 +318,7 @@ Mabe Village and the forest: 42 units took 14.3 and 13.9 ms of GPU and the game 
 Table Edge Off 32 in the forest, `PASSES.md` "The game's own 30 fps mode"). With the limit the reach settles at 34 to 37 and
 30 to 34 units and the game stays at 60.0 and 59.4 to 59.7.
 
-`LARECOMP_STREAM_ROOMS=<n>[,<reach>]` sets how many rooms each way (3 the game's, 4 is 9 x 9, up to 7) and Full's reach.
+`LARECOMP_STREAM_ROOMS=<n>[,<reach>]` sets how many rooms each way (3 the game's, 5, the default, is 11 x 11, up to 7) and Full's reach.
 `LARECOMP_STREAM_ROOMS_LOG=<n>[,1]` logs the rooms every n frames: how many, their loading states, which are awake, how far
 from the table's centre all is loaded. `LARECOMP_STREAM_WALK=<frame>:<x>:<z>[/<x>:<z>...]:<units per second>` carries Link
 along a line (with `LARECOMP_PLACE_Y`).

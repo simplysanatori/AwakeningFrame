@@ -45,7 +45,8 @@ left with the VR tab's Pointer Hand, `LARECOMP_VR_POINTER_HAND`) shows a beam an
 panel (`xr_pointer.c`, two quad layers drawn once; `xr_input_pointer` moves them each refresh for that refresh's display
 time). A press of its trigger that began while the laser was shown belongs to the laser until it is let go: it clicks
 the menu if it began on the panel (`menu_xr_pointer`), and neither the game nor the menu's pad input sees it. The right
-stick scrolls while the dot is on the panel, and the controller ticks when the dot reaches a new control.
+stick scrolls while the dot is on the panel, a row at a time (`option_rows.mm` `stick_scroll` too: text that glides
+doubles at 120 Hz with the menu drawn 60 times a second), and the controller ticks when the dot reaches a new control.
 
 The right stick turns or tilts, not both: the axis it was first pushed along wins until the other is 1.4 times bigger, and
 the other reads zero, so a thumb that wanders does not tilt a turn. Both stick clicks pressed together for 0.1 s are the

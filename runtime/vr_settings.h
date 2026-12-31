@@ -71,7 +71,7 @@ typedef struct {
 #define VRS_RS_DEFAULT VRS_RS_OFF
 #endif
 // Fade Distance's range and step, percent (nvn/vr_cull.h VR_FADE_NORMAL is 100)
-#define VRS_FADE_MIN 50
+#define VRS_FADE_MIN 25
 #define VRS_FADE_STEP 5
 #define VR_DEFAULTS {.refresh = VRS_REFRESH_120, .layout = VRS_LAYOUT_SWITCH, .turn = VRS_TURN_SMOOTH, .follow = VRS_FOLLOW_SMOOTH, \
                      .height_cm = 0, .dist_cm = 80, .size_pct = 100, .tilt_deg = 30, .edge = VRS_EDGE_OFF, .scene = VRS_SCENE_OFF, .foveation = VRS_FOV_HIGH, .dynres = true, \

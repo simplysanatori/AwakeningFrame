@@ -166,13 +166,13 @@ bool edge_woods_fog_hidden(void) {
 
 bool edge_fade_on(void) { return edge_mode() == EDGE_FADE; }
 
-// The VR tab's Fade Distance (percent of VR_FADE_NORMAL; 0: not set, the fade as it was). Read per eye.
+// The VR tab's Fade Distance (percent of VR_FADE_NORMAL; 0: not set, vr_cull_fade_unset). Read per eye.
 static int g_fade_pct = -1;
 void edge_set_fade_distance(int pct) { __atomic_store_n(&g_fade_pct, pct > 0 ? pct : 0, __ATOMIC_RELEASE); }
 static float fade_distance(void) {  // the black distance it asks for, units; 0: none
     int p = __atomic_load_n(&g_fade_pct, __ATOMIC_ACQUIRE);
     if (p < 0) p = g_settings.vr.fade_distance, edge_set_fade_distance(p);
-    return cfg.black_given ? 0.0f : VR_FADE_NORMAL * (float)p / 100.0f;
+    return cfg.black_given ? 0.0f : p > 0 ? VR_FADE_NORMAL * (float)p / 100.0f : vr_cull_fade_unset();
 }
 
 // The VR tab's Table Edge (runtime/vr_settings.c; VRS_EDGE_OFF / FADE / PASSTHROUGH = black, fade, passthrough).
@@ -1098,7 +1098,7 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
         // (indoors the circle it has, shrunk as much as the overworld's and never grown: only the table's footprint is
         // drawn there, and a wider circle lit the next rooms' floors up to a straight end, Tail Cave 04B)
         if (dist > 0 && ow != 1) {
-            float out = vr_cull_surroundings_reach(), k = fminf(dist / (out > 0 ? out : VR_FADE_NORMAL), 1.0f);
+            float k = fminf(dist / VR_FADE_TABLE, 1.0f);
             fade_r *= k, fade_w *= k;
         }
         // (a room or a side view, not the overworld, whose camera zones are areas of 240 x 198: all of it stays clear;
