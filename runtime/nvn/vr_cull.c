@@ -192,7 +192,7 @@ void vr_scene_set_far(float reach) {
     float r = reach > 0 ? reach : SCENE_REACH_FULL;
     if (C.given_reach || C.reach[1] == r) return;
     C.reach[1] = r;
-    if (atomic_load(&g_scene) == VR_SCENE_FULL && atomic_load(&g_reach) > 0) atomic_store(&g_reach, r);
+    if (atomic_load(&g_scene) == VR_SCENE_FULL && atomic_load(&g_reach) > 0) atomic_store(&g_reach, wanted_table(VR_SCENE_FULL));
 }
 int vr_scene_mode(void) {
     if (!C.init) init();
