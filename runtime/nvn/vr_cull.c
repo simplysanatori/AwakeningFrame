@@ -148,9 +148,12 @@ static void scene_params(bool wide) {  // the box, tangent cap and ring margin: 
     atomic_store(&g_tmax, C.given_tmax || !wide ? C.env_tmax : 20.0f);
     atomic_store(&g_ring, C.given_ring ? C.env_ring : wide ? 4.0f : scene_table() > 0 ? 0.01f : C.env_ring);
 }
-static void scene_apply(int m) {
+static void scene_refresh(int m) {  // the reach, box and ring margin of mode m
     atomic_store(&g_reach, wanted_table(m));
     scene_params(m == VR_SCENE_LOW || m == VR_SCENE_FULL);  // (Backdrop: narrow until scene.c asks for a capture)
+}
+static void scene_apply(int m) {
+    scene_refresh(m);
     atomic_store(&g_scene, m);
 }
 void vr_scene_set_mode(int m) {
@@ -169,7 +172,7 @@ float vr_cull_fade_reach(float want, bool *follows) {
     int m = atomic_load(&g_scene);
     want = want > 0 ? fminf(want, vr_cull_fade_max()) : 0.0f;
     atomic_store(&g_fade_want, want);
-    if (wanted_table(m) != scene_table()) scene_apply(m);
+    if (wanted_table(m) != scene_table()) scene_refresh(m);  // (not the mode: the VR tab's to set)
     if (follows) *follows = table_follows() && (m == VR_SCENE_OFF || m == VR_SCENE_BACKDROP || C.far_);
     return want;
 }

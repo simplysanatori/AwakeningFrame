@@ -1095,9 +1095,10 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
         float lo[3], hi[3];
         bool room, zone;
         if (!stereo_table(fade_c, &room, &zone, lo, hi)) return false;
-        // (indoors, where nothing is culled to it: the circle it has, grown or shrunk as much as the overworld's)
+        // (indoors the circle it has, shrunk as much as the overworld's and never grown: only the table's footprint is
+        // drawn there, and a wider circle lit the next rooms' floors up to a straight end, Tail Cave 04B)
         if (dist > 0 && ow != 1) {
-            float out = vr_cull_surroundings_reach(), k = fminf(dist, vr_cull_fade_max()) / (out > 0 ? out : VR_FADE_NORMAL);
+            float out = vr_cull_surroundings_reach(), k = fminf(dist / (out > 0 ? out : VR_FADE_NORMAL), 1.0f);
             fade_r *= k, fade_w *= k;
         }
         // (a room or a side view, not the overworld, whose camera zones are areas of 240 x 198: all of it stays clear;
@@ -1110,8 +1111,9 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
         float anchor[2] = {fade_c[0], fade_c[2]};
         bool own = dist > 0 && ow == 1;
         if (own) fade_w = 0.4f * black, fade_r = black - fade_w;
-        // (the fit inside the drawn floor; a set distance has the floor drawn for it, unless the culling can't follow)
-        if (ow == 1 && cfg.fit && (own ? !follows : !(reach > 0)) && vr_cull_drawn(drawn))
+        // (the fit inside the drawn floor. With a reach the floor is drawn that far and there is nothing to fit, unless the
+        // culling can't follow a set distance. Without one a set distance is fitted too, the footprint not always being as wide)
+        if (ow == 1 && cfg.fit && (!(reach > 0) || (own && !follows)) && vr_cull_drawn(drawn))
             fitted = fade_fit(eye, drawn, own ? black : fminf(cfg.radius + cfg.width, cfg.black), fade_c, &fade_r, &fade_w, &cut);
         if (eye == 0) {  // (only a round fade can be culled to: LARECOMP_VR_EDGE_ROUND)
             g_disc.ok = ow == 1 && cfg.round, g_disc.t = plat_now_ns() / 1e9;
@@ -1119,7 +1121,8 @@ bool edge_eye(VkCommandBuffer cb, int eye, VkImageView target, VkFormat fmt, uin
             // (the table's culling) the farthest from the table's centre the fade can be lit: the settings', not this fit's,
             // which is fitted inside the floor that culling draws (it would follow its own cut down)
             float lit = cfg.fit ? fmaxf(fminf(cfg.radius + cfg.width, cfg.black), FADE_MIN_BLACK) : cfg.radius + cfg.width;
-            vr_cull_note_fade(!g_disc.ok ? 0.0f : own || far_ > 0 ? fade_r + fade_w : !(reach > 0) ? lit + hypotf(g_disc.off[0], g_disc.off[1]) : 0.0f);
+            float moved = hypotf(g_disc.off[0], g_disc.off[1]);
+            vr_cull_note_fade(!g_disc.ok ? 0.0f : own && !(reach > 0) ? black + moved : own || far_ > 0 ? fade_r + fade_w : !(reach > 0) ? lit + moved : 0.0f);
         }
     }
     EdgeEye ein = {.eye = eye};

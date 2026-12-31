@@ -59,7 +59,7 @@ extern void edge_set_mode(int mode) WEAK;                 // VRS_EDGE_*: edge.c 
 extern void vr_scene_set_mode(int mode) WEAK;             // VRS_SCENE_*: nvn/vr_cull.c (the culling box and ring draws, read per frame)
 extern void edge_set_fade_distance(int pct) WEAK;         // Table Edge Fade's distance: edge.c (read per eye)
 extern float vr_cull_surroundings_reach(void) WEAK;       // nvn/vr_cull.c: the Surroundings' reach and the fade's limit,
-extern float vr_cull_fade_max(void) WEAK;                 // units (a flat build keeps Surroundings off and Full's 34)
+extern float vr_cull_fade_max(void) WEAK;                 // units (without the culling: Surroundings off, up to 100%)
 extern void fov_set_level(int level) WEAK;                // VRS_FOV_*: foveation.c
 extern void diet_set_dynres(int on) WEAK;                 // the dynamic eye resolution (output_scale.c)
 extern void xr_input_set_layout(int comfort) WEAK;        // xr_input.c S.comfort (VRS_LAYOUT_COMFORT: 1)
@@ -215,7 +215,7 @@ void vr_settings_sync_rig(void) {
 
 // (whole steps, never past what can be drawn)
 int vr_fade_max_pct(void) {
-    float m = vr_cull_fade_max ? vr_cull_fade_max() : 34.0f;
+    float m = vr_cull_fade_max ? vr_cull_fade_max() : VR_FADE_NORMAL;
     return (int)(m / VR_FADE_NORMAL * 100.0f / VRS_FADE_STEP + 0.01f) * VRS_FADE_STEP;
 }
 int vr_fade_default_pct(void) {
